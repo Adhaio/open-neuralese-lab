@@ -9,6 +9,7 @@ import torch, torch.nn.functional as F
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
+import psutil
 from src.adapters.codigo import AdaptadorCodigo
 from src.neuralese_engine import MotorNeuralese, extraer_texto_archivo, trocear_texto
 
@@ -19,6 +20,7 @@ _MOTOR: MotorNeuralese | None = None
 _LOCK = asyncio.Lock()
 _MEMORIA_DOCS: List[str] = []
 _BANCO_LATENTE: torch.Tensor | None = None
+_STATS = {'consultas': 0, 'tokens_ahorrados': 0, 'latencia_ultima_ms': 0.0}
 
 DOCS_DEMO = [
     "Log #01 [Hanoi]: Core service Checkout-Engine crashed with error ERR_POOL_EXHAUSTED during flash sale.",
@@ -108,6 +110,46 @@ async def api_indexar_repo(req: RepoReq):
         _MEMORIA_DOCS, _BANCO_LATENTE = docs_f, banco_f
     return {"ok": True, "total_docs": len(_MEMORIA_DOCS), "tiempo_ms": round(dt_ms, 1), "memoria_kb": round(kb, 1)}
 
+@app.get("/api/telemetria-sistema")
+async def api_telemetria_sistema():
+    vm = psutil.virtual_memory()
+    cpu_pct = psutil.cpu_percent(interval=None)
+    freq = psutil.cpu_freq()
+    gpu_info = {"disponible": False, "nombre": "N/A", "vram_usada_gb": 0.0, "vram_total_gb": 0.0, "vram_pct": 0.0}
+    if torch.cuda.is_available():
+        libre, total = torch.cuda.mem_get_info(0)
+        usada = total - libre
+        gpu_info = {
+            "disponible": True,
+            "nombre": torch.cuda.get_device_name(0),
+            "vram_usada_gb": round(usada / (1024 ** 3), 2),
+            "vram_total_gb": round(total / (1024 ** 3), 1),
+            "vram_pct": round((usada / max(1, total)) * 100.0, 1),
+        }
+    hw = getattr(_MOTOR, "perfil_hw", {}) if _MOTOR else {}
+    return {
+        "modo_motor": hw.get("perfil", "cargando"),
+        "dispositivo": hw.get("dispositivo", "cpu"),
+        "steps_recomendado": hw.get("steps_default", 12),
+        "gpu": gpu_info,
+        "cpu": {
+            "pct": cpu_pct,
+            "mhz": round(freq.current, 0) if freq else 0,
+            "nucleos": psutil.cpu_count(logical=False) or 4,
+            "hilos": psutil.cpu_count(logical=True) or 8,
+        },
+        "ram": {
+            "usada_gb": round(vm.used / (1024 ** 3), 1),
+            "total_gb": round(vm.total / (1024 ** 3), 1),
+            "pct": vm.percent,
+        },
+        "memoria_latente": {
+            "elementos": len(_MEMORIA_DOCS),
+            "kb": round((_BANCO_LATENTE.nelement() * 4) / 1024.0, 1) if _BANCO_LATENTE is not None else 0.0,
+        },
+        "ahorro_acumulado": _STATS,
+    }
+
 @app.get("/api/estado")
 async def api_estado():
     kb = round((_BANCO_LATENTE.nelement() * 4) / 1024.0, 1) if _BANCO_LATENTE is not None else 0.0
@@ -180,8 +222,7 @@ async def api_comparar(req: ConsultaReq):
                 ts0 = time.perf_counter()
                 resp_dir, motor_s = _MOTOR.sintetizar_respuesta(pregunta, [h["texto"] for h in hallazgos], num_steps=max(8, req.num_steps // 2))
                 ms_s = (time.perf_counter() - ts0) * 1000.0
-            return {
-                "respuesta_directa": resp_dir, "motor_sintesis": motor_s, "ms_sintesis": round(ms_s, 1), "confianza": res_n["confianza"],
+            _STATS["consultas"] += 1; _STATS["tokens_ahorrados"] += max(0, toks_c - toks_n); _STATS["latencia_ultima_ms"] = round(res_n["latencia_ms"], 1); return {"respuesta_directa": resp_dir, "motor_sintesis": motor_s, "ms_sintesis": round(ms_s, 1), "confianza": res_n["confianza"],
                 "clasico": {"ms": round(ms_c, 1), "tokens": toks_c, "colapso_4096": colapso},
                 "neuralese": {"ms": round(res_n["latencia_ms"], 1), "tokens": toks_n, "bucles": req.num_steps, "hallazgos": hallazgos},
                 "ahorro_tokens_pct": round((1.0 - toks_n / max(1, toks_c)) * 100.0, 1),
