@@ -139,6 +139,40 @@
     border-radius: 50%; animation: spin .7s linear infinite; vertical-align: -2px;
   }
   @keyframes spin { to { transform: rotate(360deg); } }
+  /* ══ Panel de telemetría estilo Strata ══ */
+  .tel-grid {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px;
+  }
+  @media (max-width: 1000px) { .tel-grid { grid-template-columns: 1fr 1fr; } }
+  @media (max-width: 560px)  { .tel-grid { grid-template-columns: 1fr; } }
+  .tel-card {
+    background: #080c13; border: 1px solid var(--border); border-radius: 10px;
+    padding: 12px 14px; display: flex; flex-direction: column; gap: 6px;
+    border-top: 2px solid var(--accent-dim);
+  }
+  .tel-card .tel-title {
+    font-size: 10.5px; text-transform: uppercase; letter-spacing: 1.8px;
+    color: var(--muted); font-weight: 700;
+  }
+  .tel-card .tel-big { font-family: var(--mono); font-size: 16px; color: var(--text); }
+  .tel-card .tel-big b { color: var(--accent); font-weight: 600; }
+  .tel-card .tel-sub { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
+  .tel-bar {
+    height: 6px; background: #1f2a3d; border-radius: 999px; overflow: hidden; margin-top: 2px;
+  }
+  .tel-fill {
+    height: 100%; width: 0%;
+    background: linear-gradient(90deg, var(--accent-dim), var(--accent));
+    border-radius: 999px; transition: width .6s ease;
+  }
+  .tel-fill.hot { background: linear-gradient(90deg, #b45309, var(--warn)); }
+  label.chk {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-family: var(--mono); font-size: 12.5px; color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px;
+    background: #0a0f18; cursor: pointer; user-select: none;
+  }
+  label.chk input { accent-color: var(--accent); cursor: pointer; }
 </style>
 </head>
 <body>
@@ -149,6 +183,37 @@
 </header>
 
 <main>
+  <!-- ══ PANEL TELEMETRÍA EN TIEMPO REAL (estilo Strata) ══ -->
+  <section id="panel-telemetria">
+    <h2>📡 Monitor de Telemetría — tiempo real</h2>
+    <div class="tel-grid">
+      <div class="tel-card">
+        <div class="tel-title">GPU &amp; VRAM</div>
+        <div class="tel-big" id="tel-gpu-nombre">Consultando…</div>
+        <div class="tel-sub" id="tel-gpu-vram">— / — GB</div>
+        <div class="tel-bar"><div class="tel-fill" id="tel-gpu-bar"></div></div>
+      </div>
+      <div class="tel-card">
+        <div class="tel-title">CPU &amp; Frecuencia</div>
+        <div class="tel-big"><b id="tel-cpu-pct">—</b> %</div>
+        <div class="tel-sub" id="tel-cpu-det">— MHz · — núcleos / — hilos</div>
+        <div class="tel-bar"><div class="tel-fill" id="tel-cpu-bar"></div></div>
+      </div>
+      <div class="tel-card">
+        <div class="tel-title">System RAM</div>
+        <div class="tel-big" id="tel-ram">— / — GB</div>
+        <div class="tel-sub" id="tel-ram-pct">— % en uso</div>
+        <div class="tel-bar"><div class="tel-fill" id="tel-ram-bar"></div></div>
+      </div>
+      <div class="tel-card">
+        <div class="tel-title">Contador Neuralese</div>
+        <div class="tel-big"><b id="tel-neu-elementos">—</b> elementos</div>
+        <div class="tel-sub">tokens ahorrados: <span id="tel-neu-tokens">—</span></div>
+        <div class="tel-sub">latencia última: <span id="tel-neu-lat">—</span> ms</div>
+      </div>
+    </div>
+  </section>
+
   <!-- ══ 0. ESTADO DE MEMORIA ══ -->
   <section>
     <h2>⓪ Memoria viva</h2>
@@ -165,7 +230,7 @@
         <input type="file" id="input-archivo" accept=".pdf,.txt,.md,.log" hidden>
       </label>
       <label>Bucles latentes (num_steps)
-        <input type="number" id="steps" value="16" min="1" max="256">
+        <input type="number" id="num-steps" value="16" min="1" max="256">
       </label>
       <span id="estado-ingesta" class="status"></span>
     </div>
@@ -204,6 +269,9 @@
       </label>
       <label>top_k
         <input type="number" id="topk" value="2" min="1" max="16">
+      </label>
+      <label class="chk" title="Desactívalo para búsquedas de código en RAM ultra-rápidas (~0.2s en lugar de ~11s)">
+        <input type="checkbox" id="chk-sintetizar" checked> Redactar síntesis en texto
       </label>
       <button id="btn-comparar" onclick="comparar()">◈ Comparar modos</button>
       <span id="estado-comparar" class="status"></span>

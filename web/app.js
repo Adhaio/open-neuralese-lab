@@ -2,6 +2,59 @@
 
 const $ = (id) => document.getElementById(id);
 
+// ── Panel de telemetría (poll cada 2 s, estilo Strata) ──
+const TEL_INTERVAL_MS = 2000;
+let stepsEditadoPorUsuario = false;
+
+function pintaBarra(id, pct) {
+  const bar = $(id);
+  const p = Math.max(0, Math.min(100, Number(pct) || 0));
+  bar.style.width = p + "%";
+  bar.classList.toggle("hot", p >= 85);
+}
+
+function pintaTelemetria(d) {
+  // GPU & VRAM
+  const gpu = d.gpu || {};
+  if (gpu.disponible) {
+    $("tel-gpu-nombre").textContent = gpu.nombre || "GPU";
+    $("tel-gpu-vram").textContent = `${gpu.vram_usada_gb} / ${gpu.vram_total_gb} GB`;
+    pintaBarra("tel-gpu-bar", gpu.vram_pct ?? 0);
+  } else {
+    $("tel-gpu-nombre").textContent = "Sin GPU — solo CPU";
+    $("tel-gpu-vram").textContent = "VRAM no disponible";
+    pintaBarra("tel-gpu-bar", 0);
+  }
+  // CPU & Frecuencia
+  const cpu = d.cpu || {};
+  $("tel-cpu-pct").textContent = cpu.pct ?? "—";
+  $("tel-cpu-det").textContent = `${cpu.mhz ?? "—"} MHz · ${cpu.nucleos ?? "—"} núcleos / ${cpu.hilos ?? "—"} hilos`;
+  pintaBarra("tel-cpu-bar", cpu.pct ?? 0);
+  // System RAM
+  const ram = d.ram || {};
+  $("tel-ram").innerHTML = `<b>${ram.usada_gb ?? "—"}</b> / ${ram.total_gb ?? "—"} GB`;
+  $("tel-ram-pct").textContent = `${ram.pct ?? "—"} % en uso`;
+  pintaBarra("tel-ram-bar", ram.pct ?? 0);
+  // Contador Neuralese
+  const neu = d.memoria_latente || {};
+  const stats = d.ahorro_acumulado || {};
+  $("tel-neu-elementos").textContent = neu.elementos ?? 0;
+  $("tel-neu-tokens").textContent = stats.tokens_ahorrados ?? 0;
+  $("tel-neu-lat").textContent = stats.latencia_ultima_ms ?? 0;
+  // Auto-steps: rellena #num-steps con el valor óptimo del hardware (6 en RAM, 16 en GPU…)
+  if (typeof d.steps_recomendado === "number" && !stepsEditadoPorUsuario) {
+    $("num-steps").value = d.steps_recomendado;
+  }
+}
+
+async function pollTelemetria() {
+  try {
+    pintaTelemetria(await apiJson("/api/telemetria-sistema"));
+  } catch {
+    /* sin servidor todavía: se reintenta en el próximo tick */
+  }
+}
+
 function setEstado(id, msg, cls = "") {
   const el = $(id);
   el.className = "status " + cls;
@@ -82,8 +135,11 @@ async function indexarRepo() {
     const d = await apiJson("/api/indexar-repo", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ruta, num_steps: Number($("steps").value) || 16 }),
+      body: JSON.stringify({ ruta, num_steps: Number($("num-steps").value) || 16 }),
     });
+    // Las búsquedas de código en RAM son ultra-rápidas sin síntesis LLM (~0.2s vs ~11s):
+    // desmarcamos la redacción de síntesis automáticamente al indexar.
+    $("chk-sintetizar").checked = false;
     $("m-repo-unidades").textContent = d.total_docs;
     $("m-repo-ms").textContent = d.tiempo_ms + " ms";
     $("m-repo-kb").textContent = d.memoria_kb + " KB";
@@ -127,7 +183,7 @@ async function subirArchivo(input) {
   if (!archivo) return;
   const fd = new FormData();
   fd.append("archivo", archivo);
-  fd.append("num_steps", String(Number($("steps").value) || 16));
+  fd.append("num_steps", String(Number($("num-steps").value) || 16));
   fd.append("acumular", "true");
   setEstado("estado-ingesta", `Subiendo y digiriendo «${archivo.name}»…`);
   try {
@@ -159,7 +215,7 @@ async function ingestar() {
     const d = await apiJson("/api/ingestar", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ documentos: lineas, num_steps: Number($("steps").value) }),
+      body: JSON.stringify({ documentos: lineas, num_steps: Number($("num-steps").value) }),
     });
     pintaMetricasIngesta(d);
     setEstado("estado-ingesta", "Memoria latente lista", "ok");
@@ -185,8 +241,9 @@ async function comparar() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         pregunta: q,
-        num_steps: Number($("steps").value),
+        num_steps: Number($("num-steps").value),
         top_k: Number($("topk").value),
+        sintetizar: $("chk-sintetizar").checked,
       }),
     });
 
@@ -238,5 +295,8 @@ async function comparar() {
 
 window.addEventListener("DOMContentLoaded", () => {
   $("input-archivo").addEventListener("change", (ev) => subirArchivo(ev.target));
+  $("num-steps").addEventListener("input", () => { stepsEditadoPorUsuario = true; });
+  pollTelemetria();
+  setInterval(pollTelemetria, TEL_INTERVAL_MS);
   cargarEstado();
 });

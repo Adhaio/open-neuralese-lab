@@ -54,6 +54,8 @@ def _fake_motor() -> MagicMock:
     # se enlazan las implementaciones reales para probar el contrato ONP-v1.
     from src.neuralese_engine import MotorNeuralese
 
+    # perfil_hw real (dict): /api/telemetria-sistema y /api/estado lo serializan.
+    motor.perfil_hw = {"perfil": "ram-coproc", "dispositivo": "cpu", "steps_default": 6}
     motor.model_id, motor.device = "huginn-test", "cpu"
     motor.exportar_paquete_latente = types.MethodType(MotorNeuralese.exportar_paquete_latente, motor)
     motor.importar_paquete_latente = types.MethodType(MotorNeuralese.importar_paquete_latente, motor)
@@ -103,6 +105,14 @@ def test_index_sirve_hud(client: TestClient):
         "Repo-Brain (Indexar Código)",
         "id=\"repo-ruta\"",
         "id=\"btn-indexar-repo\"",
+        "id=\"panel-telemetria\"",
+        "id=\"tel-gpu-bar\"",
+        "id=\"tel-cpu-bar\"",
+        "id=\"tel-ram-bar\"",
+        "id=\"tel-neu-tokens\"",
+        "id=\"num-steps\"",
+        "id=\"chk-sintetizar\"",
+        "Redactar síntesis en texto",
     ):
         assert marca in cuerpo
 
@@ -112,7 +122,10 @@ def test_app_js_sirve_y_sin_librerias_externas(client: TestClient):
     assert r.status_code == 200
     assert "javascript" in r.headers["content-type"]
     cuerpo = r.text
-    for fn in ("cargarEstado", "cargarStress", "subirArchivo", "respuesta_directa", "indexarRepo", "pintaHardware"):
+    for fn in (
+        "cargarEstado", "cargarStress", "subirArchivo", "respuesta_directa", "indexarRepo",
+        "pintaHardware", "pintaTelemetria", "pollTelemetria", "chk-sintetizar",
+    ):
         assert fn in cuerpo
 
 
@@ -153,6 +166,55 @@ def test_estado_recupera_memoria_viva(reset_globals):
             d = c.get("/api/estado").json()
     assert d["documentos_en_memoria"] == 1
     assert d["memoria_kb"] > 0.0
+
+
+def test_telemetria_sistema(client: TestClient):
+    """GET /api/telemetria-sistema: contrato completo del panel Strata (offline)."""
+    r = client.get("/api/telemetria-sistema")
+    assert r.status_code == 200
+    d = r.json()
+    # Perfil de prueba: co-procesador RAM -> steps óptimo 6.
+    assert d["steps_recomendado"] == 6
+    assert d["dispositivo"] == "cpu"
+    assert isinstance(d["modo_motor"], str)
+    gpu = d["gpu"]
+    assert isinstance(gpu["nombre"], str)
+    assert gpu["vram_usada_gb"] >= 0.0
+    assert gpu["vram_total_gb"] >= 0.0
+    assert isinstance(gpu["disponible"], bool)
+    cpu = d["cpu"]
+    assert 0.0 <= cpu["pct"] <= 100.0
+    assert cpu["nucleos"] >= 1
+    assert cpu["hilos"] >= 1
+    assert isinstance(cpu["mhz"], (int, float))
+    ram = d["ram"]
+    assert ram["total_gb"] > 0.0
+    assert ram["usada_gb"] >= 0.0
+    assert 0.0 <= ram["pct"] <= 100.0
+    # Contador Neuralese: elementos en memoria latente + stats acumulados.
+    assert d["memoria_latente"]["elementos"] == 0
+    assert d["memoria_latente"]["kb"] >= 0.0
+    stats = d["ahorro_acumulado"]
+    assert stats["tokens_ahorrados"] >= 0
+    assert stats["latencia_ultima_ms"] >= 0.0
+
+
+def test_telemetria_refleja_ingesta_y_ahorro(client: TestClient):
+    """Tras ingestar y comparar, el contador Neuralese refleja elementos y tokens ahorrados."""
+    docs = ["checkout engine crashed", "reaper disabled configmap", "sat eu2 packet drop"]
+    client.post("/api/ingestar", json={"documentos": docs, "num_steps": 4})
+    d = client.get("/api/telemetria-sistema").json()
+    assert d["memoria_latente"]["elementos"] == 3
+    assert d["memoria_latente"]["kb"] > 0.0
+
+    client.post(
+        "/api/comparar",
+        json={"pregunta": "¿qué falló?", "num_steps": 4, "top_k": 2, "sintetizar": True},
+    )
+    stats = client.get("/api/telemetria-sistema").json()["ahorro_acumulado"]
+    assert stats["consultas"] >= 1
+    assert stats["tokens_ahorrados"] >= 0
+    assert stats["latencia_ultima_ms"] >= 0.0
 
 
 def test_stress_docs_genera_100(client: TestClient):
