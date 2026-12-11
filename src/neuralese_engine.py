@@ -16,12 +16,12 @@ def detectar_perfil_hardware() -> dict:
     """Detecta VRAM libre real y salta automáticamente a RAM (CPU) si la GPU está ocupada por otro modelo."""
     forzado = os.environ.get("NEURALESE_DEVICE", "").strip().lower()
     if forzado == "cpu" or not torch.cuda.is_available():
-        return {"dispositivo": "cpu", "gpu": "CPU (Modo Co-Procesador en RAM)", "vram_gb": 0.0, "vram_libre_gb": 0.0, "perfil": "ram-coprocessor", "batch_ingesta": 4, "steps_default": 12, "dtype_banco": torch.float32}
+        return {"dispositivo": "cpu", "gpu": "CPU (Modo Co-Procesador en RAM)", "vram_gb": 0.0, "vram_libre_gb": 0.0, "perfil": "ram-coprocessor", "batch_ingesta": 4, "steps_default": 6, "dtype_banco": torch.float16}
     libre_bytes, total_bytes = torch.cuda.mem_get_info(0)
     vram_gb = round(total_bytes / (1024 ** 3), 1)
     libre_gb = round(libre_bytes / (1024 ** 3), 1)
     if libre_gb < 7.5:
-        return {"dispositivo": "cpu", "gpu": f"CPU (GPU ocupada: {libre_gb}GB libres)", "vram_gb": vram_gb, "vram_libre_gb": libre_gb, "perfil": "ram-coprocessor", "batch_ingesta": 4, "steps_default": 12, "dtype_banco": torch.float32}
+        return {"dispositivo": "cpu", "gpu": f"CPU (GPU ocupada: {libre_gb}GB libres)", "vram_gb": vram_gb, "vram_libre_gb": libre_gb, "perfil": "ram-coprocessor", "batch_ingesta": 4, "steps_default": 6, "dtype_banco": torch.float16}
     if vram_gb <= 9.0:
         perfil, batch, steps, dt_banco = "eficiente-8gb", 2, 12, torch.float16
     elif vram_gb <= 18.0:
@@ -83,8 +83,9 @@ class MotorNeuralese:
         self.tokenizer = AutoTokenizer.from_pretrained(model_id)
         if self.tokenizer.pad_token is None:
             self.tokenizer.pad_token = self.tokenizer.eos_token
-        dtype_carga = torch.bfloat16 if self.device == "cuda" else torch.float32
+        dtype_carga = torch.bfloat16
         self.model = AutoModelForCausalLM.from_pretrained(model_id, dtype=dtype_carga, device_map=self.device, trust_remote_code=True).eval()
+        if self.device == 'cpu': torch.set_num_threads(max(1, (os.cpu_count() or 4) // 2))
         if auto_warmup:
             self.warmup()
 
