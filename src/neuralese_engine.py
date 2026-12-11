@@ -1,121 +1,139 @@
-import os
-os.environ.setdefault("HF_HOME", r"J:\huggingface_cache")
-os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
-
-import time
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
+﻿import base64, io, json, os, time, urllib.request
+from pathlib import Path
+import torch, torch.nn as nn, torch.nn.functional as F
+from pypdf import PdfReader
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
+os.environ.setdefault("HF_HOME", r"J:\huggingface_cache")
+os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 MODEL_ID_DEFAULT = "tomg-group-umd/huginn-0125"
+MEMORIA_PATH_DEFAULT = Path(__file__).resolve().parent.parent / "artifacts" / "memoria_viva.pt"
+
+def extraer_texto_archivo(nombre: str, contenido: bytes) -> str:
+    if Path(nombre).suffix.lower() == ".pdf":
+        return "\n".join(p.extract_text() or "" for p in PdfReader(io.BytesIO(contenido)).pages)
+    return contenido.decode("utf-8", errors="ignore")
+
+def trocear_texto(texto: str, max_chars: int = 440, solape: int = 60) -> list[str]:
+    limpio = "\n".join(l.strip() for l in (texto or "").splitlines() if l.strip())
+    if not limpio:
+        return []
+    if len(limpio) <= max_chars:
+        return [limpio]
+    out, ini = [], 0
+    while ini < len(limpio):
+        fin = min(len(limpio), ini + max_chars)
+        if fin < len(limpio):
+            corte = max(limpio.rfind("\n", ini, fin), limpio.rfind(". ", ini, fin))
+            if corte > ini + 100:
+                fin = corte + 1
+        out.append(limpio[ini:fin].strip())
+        if fin >= len(limpio):
+            break
+        ini = max(ini + 1, fin - solape)
+    return [x for x in out if x]
 
 class PuenteNeuralese(nn.Module):
-    """Decodificador ligero que traduce estados latentes de Huginn (2 * dim) a predicciones sin generar tokens."""
-
     def __init__(self, dim_in: int = 10560, hidden_dim: int = 128):
         super().__init__()
-        self.net = nn.Sequential(
-            nn.LayerNorm(dim_in),
-            nn.Linear(dim_in, hidden_dim),
-            nn.GELU(),
-            nn.Dropout(0.25),
-            nn.Linear(hidden_dim, 1),
-        )
-
+        self.net = nn.Sequential(nn.LayerNorm(dim_in), nn.Linear(dim_in, hidden_dim), nn.GELU(), nn.Dropout(0.25), nn.Linear(hidden_dim, 1))
     def forward(self, z: torch.Tensor) -> torch.Tensor:
         return self.net(z).squeeze(-1)
 
 class MotorNeuralese:
-    """Motor de pensamiento recurrente en espacio latente puro (0 tokens intermedios)."""
-
     def __init__(self, model_id: str = MODEL_ID_DEFAULT, device: str = "cuda", auto_warmup: bool = True):
-        self.model_id = model_id
-        self.device = device
+        self.model_id, self.device = model_id, device
         self.tokenizer = AutoTokenizer.from_pretrained(model_id)
-        self.model = AutoModelForCausalLM.from_pretrained(
-            model_id,
-            dtype=torch.bfloat16,
-            device_map=device,
-            trust_remote_code=True,
-        )
-        self.model.eval()
-        self.puente: PuenteNeuralese | None = None
+        if self.tokenizer.pad_token is None:
+            self.tokenizer.pad_token = self.tokenizer.eos_token
+        self.model = AutoModelForCausalLM.from_pretrained(model_id, dtype=torch.bfloat16, device_map=device, trust_remote_code=True).eval()
         if auto_warmup:
             self.warmup()
 
     @torch.no_grad()
     def warmup(self) -> None:
-        """Precalienta kernels CUDA y operaciones vectoriales para latencia constante desde la 1a consulta."""
-        dummy = self.pensar_latente("warmup signal", num_steps=4)["vector"]
-        banco = F.normalize(dummy.unsqueeze(0), dim=-1)
-        _ = torch.topk((banco @ banco.T).squeeze(0), k=1)
+        v = self.pensar_latente("warmup", num_steps=4)["vector"].unsqueeze(0)
+        b = F.normalize(v, dim=-1)
+        _ = torch.topk((b @ b.T).squeeze(0), k=1)
         if self.device == "cuda":
             torch.cuda.synchronize()
+
     @torch.no_grad()
-    def pensar_latente(self, texto: str, num_steps: int = 24, solo_ultimo: bool = False) -> dict:
-        """Ejecuta R vueltas en el núcleo recurrente sin emitir tokens y devuelve el vector de estado y métricas."""
-        ids = self.tokenizer(texto, return_tensors="pt").to(self.device)["input_ids"]
+    def pensar_latente(self, texto: str, num_steps: int = 16, solo_ultimo: bool = False) -> dict:
+        ids = self.tokenizer(texto, return_tensors="pt", truncation=True, max_length=2048).to(self.device)["input_ids"]
         if self.device == "cuda":
             torch.cuda.synchronize()
         t0 = time.perf_counter()
-
-        out = self.model(ids, num_steps=num_steps)
-        h = out.latent_states.float()
-        if solo_ultimo:
-            vector_estado = h[:, -1, :].squeeze(0)
-        else:
-            vector_estado = torch.cat([h.mean(dim=1), h[:, -1, :]], dim=-1).squeeze(0)
-
+        h = self.model(ids, num_steps=num_steps).latent_states.float()
+        vec = h[:, -1, :].squeeze(0) if solo_ultimo else torch.cat([h.mean(dim=1), h[:, -1, :]], dim=-1).squeeze(0)
         if self.device == "cuda":
             torch.cuda.synchronize()
-        latencia_ms = (time.perf_counter() - t0) * 1000.0
-
-        return {
-            "vector": vector_estado,
-            "latencia_ms": latencia_ms,
-            "bucles": num_steps,
-            "tokens_generados": 0,
-            "norma_latente": float(torch.norm(vector_estado).item()),
-        }
+        return {"vector": vec, "latencia_ms": (time.perf_counter() - t0) * 1000.0, "bucles": num_steps, "tokens_generados": 0}
 
     @torch.no_grad()
-    def pensar_multihop(self, consulta: str, banco_normalizado: torch.Tensor, docs_texto: list[str] | None = None, top_k: int = 2, num_steps: int = 16) -> dict:
-        """Navegación asociativa de 2 saltos en espacio latente puro."""
+    def pensar_enjambre_multihop(self, consulta: str, banco_norm: torch.Tensor, docs_texto: list[str] | None = None, top_k: int = 3, num_steps: int = 16) -> dict:
         if self.device == "cuda":
             torch.cuda.synchronize()
         t0 = time.perf_counter()
-
-        pasos_salto = max(6, num_steps // 2); q1 = F.normalize(self.pensar_latente(consulta, num_steps=pasos_salto)["vector"].unsqueeze(0), dim=-1)
-        sim1 = (q1 @ banco_normalizado.T).squeeze(0)
-        idx1 = int(torch.argmax(sim1).item())
+        pasos = max(6, num_steps // 2)
+        batch = self.tokenizer([consulta, f"Root cause and key evidence for: {consulta}"], return_tensors="pt", padding=True, truncation=True, max_length=512).to(self.device)
+        h_b = self.model(batch["input_ids"], attention_mask=batch["attention_mask"], num_steps=pasos).latent_states.float()
+        mask = batch["attention_mask"].unsqueeze(-1).float()
+        mean_b = (h_b * mask).sum(dim=1) / mask.sum(dim=1).clamp(min=1.0)
+        q_persp = F.normalize(torch.cat([mean_b, h_b[:, -1, :]], dim=-1), dim=-1)
+        sims_1 = q_persp @ banco_norm.T
+        sim_comb = torch.maximum(sims_1[0], sims_1[1])
+        idx1 = int(torch.argmax(sim_comb).item())
+        conf = float(sim_comb[idx1].item())
 
         if docs_texto and idx1 < len(docs_texto) and top_k > 1:
-            # El modelo razona qué falta tras encontrar el primer eslabón (en 8 bucles rápidos)
-            contexto_salto = f"{consulta} {docs_texto[idx1]}"
-            q2 = F.normalize(self.pensar_latente(contexto_salto, num_steps=pasos_salto, solo_ultimo=False)["vector"][:5280].unsqueeze(0), dim=-1)
-            sim2 = (q2 @ F.normalize(banco_normalizado[:, :5280], dim=-1).T).squeeze(0)
-            sim2[idx1] = -1.0  # Evita repetir el primer documento
+            q2 = F.normalize(self.pensar_latente(f"{consulta} {docs_texto[idx1]}", num_steps=pasos)["vector"][:5280].unsqueeze(0), dim=-1)
+            sim2 = (q2 @ F.normalize(banco_norm[:, :5280], dim=-1).T).squeeze(0)
+            sim2[idx1] = -1.0
             idx2 = int(torch.argmax(sim2).item())
             top_indices = [idx1, idx2]
-            if top_k > 2:
-                sim_resto = torch.maximum(sim1, sim2)
-                for idx in torch.topk(sim_resto, k=min(top_k + 2, banco_normalizado.shape[0])).indices.tolist():
-                    if idx not in top_indices and len(top_indices) < top_k:
-                        top_indices.append(idx)
+            for idx in torch.topk(torch.maximum(sim_comb, sim2), k=min(top_k + 2, banco_norm.shape[0])).indices.tolist():
+                if idx not in top_indices and len(top_indices) < top_k:
+                    top_indices.append(idx)
         else:
-            # Fallback puramente vectorial sin re-leer texto
-            q2 = F.normalize(q1 + 0.35 * banco_normalizado[idx1].unsqueeze(0), dim=-1)
-            sim_total = torch.maximum(sim1, (q2 @ banco_normalizado.T).squeeze(0))
-            top_indices = torch.topk(sim_total, k=min(top_k, banco_normalizado.shape[0])).indices.tolist()
+            top_indices = torch.topk(sim_comb, k=min(top_k, banco_norm.shape[0])).indices.tolist()
 
         if self.device == "cuda":
             torch.cuda.synchronize()
-        latencia_ms = (time.perf_counter() - t0) * 1000.0
+        return {"indices": top_indices, "latencia_ms": (time.perf_counter() - t0) * 1000.0, "confianza": round(conf, 4), "tokens_generados": 0}
 
-        return {
-            "indices": top_indices,
-            "latencia_ms": latencia_ms,
-            "tokens_generados": 0,
-        }
+    def exportar_paquete_latente(self, etiqueta: str, vector: torch.Tensor) -> dict:
+        buf = io.BytesIO()
+        torch.save(vector.detach().cpu().to(torch.float16), buf)
+        return {"protocolo": "ONP-v1", "modelo": self.model_id, "dimension": int(vector.numel()), "etiqueta": etiqueta, "peso_bytes": len(buf.getvalue()), "tensor_b64": base64.b64encode(buf.getvalue()).decode("ascii")}
 
+    def importar_paquete_latente(self, paquete: dict) -> torch.Tensor:
+        vec = torch.load(io.BytesIO(base64.b64decode(paquete["tensor_b64"])), map_location=self.device, weights_only=True).float()
+        return F.normalize(vec, dim=-1)
+
+    def guardar_memoria(self, docs: list[str], banco: torch.Tensor, ruta: Path = MEMORIA_PATH_DEFAULT) -> None:
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        torch.save({"docs": docs, "banco": banco.detach().cpu()}, ruta)
+
+    def cargar_memoria(self, ruta: Path = MEMORIA_PATH_DEFAULT) -> tuple[list[str], torch.Tensor] | None:
+        if not ruta.exists():
+            return None
+        d = torch.load(ruta, map_location=self.device, weights_only=True)
+        return d["docs"], d["banco"].to(self.device)
+
+    @torch.no_grad()
+    def sintetizar_respuesta(self, pregunta: str, fragmentos: list[str], num_steps: int = 12) -> tuple[str, str]:
+        evidencia = "\n".join(f"- {f}" for f in fragmentos)
+        try:
+            payload = json.dumps({"messages": [{"role": "system", "content": "Responde claro y directo usando SOLO la evidencia dada."}, {"role": "user", "content": f"Evidencia:\n{evidencia}\n\nPregunta: {pregunta}"}], "max_tokens": 150, "temperature": 0.1}).encode("utf-8")
+            req = urllib.request.Request("http://127.0.0", data=payload, headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=4.0) as resp:
+                txt = json.loads(resp.read().decode("utf-8"))["choices"][0]["message"]["content"].strip()
+                if txt:
+                    return txt, "turbo-local-8080"
+        except Exception:
+            pass
+        ids = self.tokenizer(f"Evidence:\n{evidencia}\n\nQuestion: {pregunta}\nDirect concise answer:", return_tensors="pt", truncation=True, max_length=1024).to(self.device)["input_ids"]
+        out = self.model.generate(input_ids=ids, max_new_tokens=64, do_sample=False, num_steps=num_steps, pad_token_id=self.tokenizer.eos_token_id)
+        resp_txt = self.tokenizer.decode(out[0][ids.shape[1]:], skip_special_tokens=True).strip()
+        return resp_txt or " | ".join(fragmentos), "huginn-autonomo"

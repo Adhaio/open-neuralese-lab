@@ -110,6 +110,27 @@
   }
   .finding .idx { color: var(--accent); font-family: var(--mono); font-weight: 700; margin-right: 6px; }
   .placeholder { color: var(--muted); font-size: 12.5px; font-style: italic; }
+  .memoria { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-family: var(--mono); font-size: 12px; }
+  .chip {
+    border: 1px solid var(--border); border-radius: 999px; padding: 4px 12px;
+    background: #0a0f18; color: var(--muted);
+  }
+  .chip b { color: var(--accent); font-weight: 700; }
+  .chip.on { border-color: var(--accent-dim); color: var(--text); }
+  .card.directa {
+    border: 1px solid var(--accent-dim); border-left: 3px solid var(--accent);
+    background: linear-gradient(135deg, #0d1a1c 0%, #0a0f18 60%);
+    box-shadow: 0 0 24px rgba(41,211,194,.08); margin-top: 14px;
+  }
+  .card.directa .respuesta { font-size: 14px; line-height: 1.55; white-space: pre-wrap; }
+  .card.directa .meta { color: var(--muted); font-size: 11.5px; font-family: var(--mono); margin-top: 8px; }
+  .file-label {
+    display: inline-block; cursor: pointer;
+    background: transparent; color: var(--accent);
+    border: 1px dashed var(--accent-dim); border-radius: 8px;
+    padding: 9px 18px; font-size: 13px; font-weight: 600;
+  }
+  .file-label:hover { filter: brightness(1.12); }
   .spinner {
     display: inline-block; width: 12px; height: 12px; margin-right: 8px;
     border: 2px solid var(--accent-dim); border-top-color: var(--accent);
@@ -125,11 +146,21 @@
 </header>
 
 <main>
+  <!-- ══ 0. ESTADO DE MEMORIA ══ -->
+  <section>
+    <h2>⓪ Memoria viva</h2>
+    <div id="estado-memoria" class="memoria"><span class="chip">Consultando /api/estado…</span></div>
+  </section>
+
   <!-- ══ 1. INGESTA ══ -->
   <section>
     <h2>① Ingesta de documentos</h2>
     <div class="row" style="margin-bottom:10px">
       <button id="btn-demo" class="ghost" onclick="cargarDemo()">⟳ Cargar documentos de ejemplo</button>
+      <button id="btn-stress" class="ghost" onclick="cargarStress()">🔥 Test Estrés (100 Docs &gt;4096 tokens)</button>
+      <label class="file-label">📄 Subir archivo (.pdf, .txt, .md, .log)
+        <input type="file" id="input-archivo" accept=".pdf,.txt,.md,.log" hidden>
+      </label>
       <label>Bucles latentes (num_steps)
         <input type="number" id="steps" value="16" min="1" max="256">
       </label>
@@ -160,6 +191,13 @@
       </label>
       <button id="btn-comparar" onclick="comparar()">◈ Comparar modos</button>
       <span id="estado-comparar" class="status"></span>
+    </div>
+
+    <!-- Tarjeta destacada: Respuesta Directa -->
+    <div id="card-directa" class="card directa" hidden>
+      <h3>⚡ RESPUESTA DIRECTA <span style="color:var(--muted);font-weight:400">— síntesis sobre hallazgos recuperados</span></h3>
+      <div id="res-directa" class="respuesta placeholder">Esperando comparación…</div>
+      <div id="meta-directa" class="meta"></div>
     </div>
 
     <div class="cards">

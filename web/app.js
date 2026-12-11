@@ -19,15 +19,87 @@ function setBusy(btnId, busy, label) {
   }
 }
 
+async function apiJson(url, opts = {}) {
+  const r = await fetch(url, opts);
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.detail || `HTTP ${r.status}`);
+  return d;
+}
+
+function pintaMetricasIngesta(d) {
+  $("m-docs").textContent = d.total_docs;
+  $("m-tokens").textContent = d.tokens_comprimidos;
+  $("m-ms").textContent = d.tiempo_ms + " ms";
+  $("m-kb").textContent = d.memoria_kb + " KB";
+  $("metricas-ingesta").hidden = false;
+}
+
+async function cargarEstado() {
+  try {
+    const e = await apiJson("/api/estado");
+    const n = e.documentos_en_memoria;
+    const chipMotor = `<span class="chip ${e.listo ? "on" : ""}">Motor: <b>${e.listo ? "listo" : "cargando"}</b></span>`;
+    if (n > 0) {
+      $("estado-memoria").innerHTML =
+        `${chipMotor}<span class="chip on">memoria_viva.pt: <b>${n} docs</b> · ${e.memoria_kb} KB</span>`;
+      setEstado("estado-ingesta", `Memoria recuperada del disco (${n} documentos)`, "ok");
+    } else {
+      $("estado-memoria").innerHTML =
+        `${chipMotor}<span class="chip">memoria_viva.pt: <b>vacía</b> — cargando demo…</span>`;
+      await cargarDemo();
+    }
+  } catch (err) {
+    $("estado-memoria").innerHTML = `<span class="chip">Error consultando estado: ${err.message}</span>`;
+  }
+}
+
 async function cargarDemo() {
   try {
-    const r = await fetch("/api/demo-docs");
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    const d = await r.json();
+    const d = await apiJson("/api/demo-docs");
     $("docs").value = d.documentos.join("\n");
     setEstado("estado-ingesta", `${d.documentos.length} documentos de ejemplo cargados`, "ok");
   } catch (e) {
     setEstado("estado-ingesta", "Error cargando demo: " + e.message, "err");
+  }
+}
+
+async function cargarStress() {
+  setEstado("estado-ingesta", "Generando corpus de estrés…");
+  try {
+    const d = await apiJson("/api/stress-docs");
+    $("docs").value = d.documentos.join("\n");
+    setEstado(
+      "estado-ingesta",
+      `${d.documentos.length} documentos de estrés cargados — el modo clásico superará 4096 tokens`,
+      "ok"
+    );
+  } catch (e) {
+    setEstado("estado-ingesta", "Error cargando estrés: " + e.message, "err");
+  }
+}
+
+async function subirArchivo(input) {
+  const archivo = input.files && input.files[0];
+  if (!archivo) return;
+  const fd = new FormData();
+  fd.append("archivo", archivo);
+  fd.append("num_steps", String(Number($("steps").value) || 16));
+  fd.append("acumular", "true");
+  setEstado("estado-ingesta", `Subiendo y digiriendo «${archivo.name}»…`);
+  try {
+    const r = await fetch("/api/subir-archivo", { method: "POST", body: fd });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.detail || `HTTP ${r.status}`);
+    pintaMetricasIngesta(d);
+    setEstado(
+      "estado-ingesta",
+      `«${d.archivo}» digerido: ${d.fragmentos_nuevos} fragmentos · ${d.total_docs} docs en memoria`,
+      "ok"
+    );
+  } catch (e) {
+    setEstado("estado-ingesta", "Error subiendo archivo: " + e.message, "err");
+  } finally {
+    input.value = ""; // permite volver a subir el mismo archivo
   }
 }
 
@@ -40,19 +112,12 @@ async function ingestar() {
   setBusy("btn-ingesta", true, "Digiriendo en espacio latente…");
   setEstado("estado-ingesta", "Digiriendo en espacio latente…");
   try {
-    const r = await fetch("/api/ingestar", {
+    const d = await apiJson("/api/ingestar", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ documentos: lineas, num_steps: Number($("steps").value) }),
     });
-    const d = await r.json();
-    if (!r.ok) throw new Error(d.detail || `HTTP ${r.status}`);
-
-    $("m-docs").textContent = d.total_docs;
-    $("m-tokens").textContent = d.tokens_comprimidos;
-    $("m-ms").textContent = d.tiempo_ms + " ms";
-    $("m-kb").textContent = d.memoria_kb + " KB";
-    $("metricas-ingesta").hidden = false;
+    pintaMetricasIngesta(d);
     setEstado("estado-ingesta", "Memoria latente lista", "ok");
   } catch (e) {
     setEstado("estado-ingesta", "Error en ingesta: " + e.message, "err");
@@ -71,7 +136,7 @@ async function comparar() {
   setEstado("estado-comparar", "Calculando ambos modos…");
   $("hallazgos").innerHTML = "";
   try {
-    const r = await fetch("/api/comparar", {
+    const d = await apiJson("/api/comparar", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -80,8 +145,19 @@ async function comparar() {
         top_k: Number($("topk").value),
       }),
     });
-    const d = await r.json();
-    if (!r.ok) throw new Error(d.detail || `HTTP ${r.status}`);
+
+    // Tarjeta destacada: Respuesta Directa
+    $("card-directa").hidden = false;
+    if (d.respuesta_directa) {
+      $("res-directa").className = "respuesta";
+      $("res-directa").textContent = d.respuesta_directa;
+      $("meta-directa").textContent =
+        `motor: ${d.motor_sintesis || "—"} · confianza: ${d.confianza ?? "—"} · síntesis: ${d.ms_sintesis ?? "?"} ms`;
+    } else {
+      $("res-directa").className = "respuesta placeholder";
+      $("res-directa").textContent = "El motor no produjo respuesta directa para esta consulta.";
+      $("meta-directa").textContent = `confianza: ${d.confianza ?? "—"}`;
+    }
 
     // Tarjeta: Modo Clásico
     const c = d.clasico;
@@ -116,4 +192,7 @@ async function comparar() {
   }
 }
 
-window.addEventListener("DOMContentLoaded", cargarDemo);
+window.addEventListener("DOMContentLoaded", () => {
+  $("input-archivo").addEventListener("change", (ev) => subirArchivo(ev.target));
+  cargarEstado();
+});

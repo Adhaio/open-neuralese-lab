@@ -1,9 +1,12 @@
 """Tests offline del HUD (app_neuralese.py) con TestClient.
 
-MotorNeuralese se mockea por completo: no se carga ningún modelo ni GPU.
+MotorNeuralese se mockea por completo: no se carga ningún modelo ni GPU,
+y al estar mockeados guardar_memoria/cargar_memoria nunca se toca el
+artifacts real.
 """
 
 import sys
+import types
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -12,6 +15,8 @@ import torch
 from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+DIM = 64  # dimensión latente de prueba
 
 
 class _FakeTokenizer:
@@ -22,21 +27,36 @@ class _FakeTokenizer:
 
 
 def _fake_motor() -> MagicMock:
-    """Motor falso que responde latencia fija y vectores normalizables."""
+    """Motor falso: latencia fija, vectores deterministas y síntesis fija."""
     motor = MagicMock()
     motor.tokenizer = _FakeTokenizer()
-    motor.pensar_latente.side_effect = lambda texto, num_steps=16: {
-        "vector": torch.full((64,), float(len(texto))),
+    motor.pensar_latente.side_effect = lambda texto, num_steps=16, solo_ultimo=False: {
+        "vector": torch.full((DIM,), float(len(texto))),
         "latencia_ms": 12.5,
         "bucles": num_steps,
         "tokens_generados": 0,
-        "norma_latente": 1.0,
     }
-    motor.pensar_multihop.side_effect = lambda consulta, banco, top_k=2, num_steps=16: {
-        "indices": list(range(min(top_k, banco.shape[0]))),
-        "latencia_ms": 3.25,
-        "tokens_generados": 0,
-    }
+    motor.pensar_enjambre_multihop.side_effect = (
+        lambda consulta, banco_norm, docs_texto=None, top_k=3, num_steps=16: {
+            "indices": list(range(min(top_k, banco_norm.shape[0]))),
+            "latencia_ms": 3.25,
+            "confianza": 0.8734,
+            "tokens_generados": 0,
+        }
+    )
+    motor.sintetizar_respuesta.side_effect = lambda pregunta, fragmentos, num_steps=12: (
+        "Respuesta directa de prueba",
+        "huginn-autonomo",
+    )
+    # Por defecto no hay memoria persistida; cada test que la necesite la define.
+    motor.cargar_memoria.return_value = None
+    # exportar/importar paquete son puros (torch save/load, sin modelo ni GPU):
+    # se enlazan las implementaciones reales para probar el contrato ONP-v1.
+    from src.neuralese_engine import MotorNeuralese
+
+    motor.model_id, motor.device = "huginn-test", "cpu"
+    motor.exportar_paquete_latente = types.MethodType(MotorNeuralese.exportar_paquete_latente, motor)
+    motor.importar_paquete_latente = types.MethodType(MotorNeuralese.importar_paquete_latente, motor)
     return motor
 
 
@@ -67,9 +87,29 @@ def test_index_sirve_hud(client: TestClient):
     assert r.status_code == 200
     assert "text/html" in r.headers["content-type"]
     cuerpo = r.text
-    # Marcas de la interfaz: ingesta, comparativa y las dos tarjetas.
-    for marca in ("id=\"docs\"", "id=\"pregunta\"", "MODO CLÁSICO", "MODO NEURALESE"):
+    # Marcas de la interfaz: estado de memoria, ingesta (demo/estrés/subida),
+    # tarjeta de Respuesta Directa y las dos tarjetas comparativas.
+    for marca in (
+        "id=\"docs\"",
+        "id=\"pregunta\"",
+        "MODO CLÁSICO",
+        "MODO NEURALESE",
+        "id=\"estado-memoria\"",
+        "id=\"btn-stress\"",
+        "id=\"input-archivo\"",
+        "id=\"card-directa\"",
+        "RESPUESTA DIRECTA",
+    ):
         assert marca in cuerpo
+
+
+def test_app_js_sirve_y_sin_librerias_externas(client: TestClient):
+    r = client.get("/app.js")
+    assert r.status_code == 200
+    assert "javascript" in r.headers["content-type"]
+    cuerpo = r.text
+    for fn in ("cargarEstado", "cargarStress", "subirArchivo", "respuesta_directa"):
+        assert fn in cuerpo
 
 
 def test_demo_docs(client: TestClient):
@@ -79,6 +119,47 @@ def test_demo_docs(client: TestClient):
     assert isinstance(docs, list)
     assert len(docs) >= 2
     assert all(isinstance(d, str) and d.strip() for d in docs)
+
+
+def test_estado_memoria_vacia(client: TestClient):
+    r = client.get("/api/estado")
+    assert r.status_code == 200
+    d = r.json()
+    assert d["listo"] is True
+    assert d["documentos_en_memoria"] == 0
+    assert d["memoria_kb"] == 0.0
+
+
+def test_estado_tras_ingestar(client: TestClient):
+    client.post("/api/ingestar", json={"documentos": ["doc uno", "doc dos"], "num_steps": 4})
+    d = client.get("/api/estado").json()
+    assert d["documentos_en_memoria"] == 2
+    assert d["memoria_kb"] > 0.0
+
+
+def test_estado_recupera_memoria_viva(reset_globals):
+    """Si hay memoria persistida, el lifespan la restaura y /api/estado la refleja."""
+    motor = _fake_motor()
+    motor.cargar_memoria.return_value = (["doc persistido"], torch.ones((1, DIM)))
+    import app_neuralese as app_mod
+
+    with patch.object(app_mod, "MotorNeuralese", lambda **kwargs: motor):
+        with TestClient(app_mod.app) as c:
+            assert motor.cargar_memoria.called
+            d = c.get("/api/estado").json()
+    assert d["documentos_en_memoria"] == 1
+    assert d["memoria_kb"] > 0.0
+
+
+def test_stress_docs_genera_100(client: TestClient):
+    r = client.get("/api/stress-docs")
+    assert r.status_code == 200
+    docs = r.json()["documentos"]
+    assert len(docs) == 100
+    assert all(isinstance(d, str) and d.strip() for d in docs)
+    # Corpus lo bastante grande para que el modo clásico se acerque al colapso.
+    texto_completo = "\n".join(docs)
+    assert len(texto_completo.split()) > 500
 
 
 def test_ingestar(client: TestClient):
@@ -95,6 +176,43 @@ def test_ingestar(client: TestClient):
 
 def test_ingestar_sin_documentos_es_400(client: TestClient):
     r = client.post("/api/ingestar", json={"documentos": ["", "   "]})
+    assert r.status_code == 400
+
+
+def test_subir_archivo_txt(client: TestClient):
+    contenido = "Linea uno del informe\nLinea dos del informe\n".encode("utf-8")
+    r = client.post(
+        "/api/subir-archivo",
+        files={"archivo": ("informe.txt", contenido, "text/plain")},
+        data={"num_steps": "4", "acumular": "true"},
+    )
+    assert r.status_code == 200
+    d = r.json()
+    assert d["ok"] is True
+    assert d["archivo"] == "informe.txt"
+    assert d["fragmentos_nuevos"] == 1  # texto corto -> un solo fragmento
+    assert d["total_docs"] == 1
+    assert d["tokens_comprimidos"] > 0
+    assert d["memoria_kb"] > 0.0
+    # El fragmento digerido lleva el prefijo con el nombre del archivo.
+    import app_neuralese as app_mod
+
+    assert app_mod._MEMORIA_DOCS[0].startswith("[informe.txt]")
+
+
+def test_subir_archivo_md_vacio_es_400(client: TestClient):
+    r = client.post(
+        "/api/subir-archivo",
+        files={"archivo": ("vacio.md", b"", "text/markdown")},
+    )
+    assert r.status_code == 400
+
+
+def test_subir_archivo_sin_texto_legible_es_400(client: TestClient):
+    r = client.post(
+        "/api/subir-archivo",
+        files={"archivo": ("basura.log", b"   \n\n  ", "text/plain")},
+    )
     assert r.status_code == 400
 
 
@@ -121,6 +239,12 @@ def test_comparar_flujo_completo(client: TestClient):
     assert r.status_code == 200
     d = r.json()
 
+    # Tarjeta destacada: Respuesta Directa
+    assert d["respuesta_directa"] == "Respuesta directa de prueba"
+    assert d["motor_sintesis"] == "huginn-autonomo"
+    assert d["confianza"] == 0.8734
+    assert d["ms_sintesis"] >= 0.0
+
     clasico = d["clasico"]
     assert clasico["tokens"] > 0
     assert clasico["ms"] == 12.5
@@ -140,6 +264,18 @@ def test_comparar_flujo_completo(client: TestClient):
     assert d["speedup_x"] == pytest.approx(3.8, abs=0.1)
 
 
+def test_comparar_sin_sintetizar_respuesta_directa_vacia(client: TestClient):
+    client.post("/api/ingestar", json={"documentos": ["doc uno"], "num_steps": 4})
+    r = client.post(
+        "/api/comparar",
+        json={"pregunta": "¿qué falló?", "num_steps": 4, "top_k": 2, "sintetizar": False},
+    )
+    assert r.status_code == 200
+    d = r.json()
+    assert d["respuesta_directa"] == ""
+    assert d["motor_sintesis"] == "ninguno"
+
+
 def test_comparar_pregunta_vacia_es_400(client: TestClient):
     client.post("/api/ingestar", json={"documentos": ["doc uno"], "num_steps": 4})
     r = client.post(
@@ -147,3 +283,33 @@ def test_comparar_pregunta_vacia_es_400(client: TestClient):
         json={"pregunta": "   ", "num_steps": 4, "top_k": 2},
     )
     assert r.status_code == 400
+
+
+def test_thought_packet_exporta_onp_v1(client: TestClient):
+    r = client.post(
+        "/api/neuralese/thought-packet",
+        json={"etiqueta": "demo", "texto": "causa raiz ERR_POOL_EXHAUSTED", "num_steps": 4},
+    )
+    assert r.status_code == 200
+    d = r.json()
+    assert d["protocolo"] == "ONP-v1"
+    assert d["etiqueta"] == "demo"
+    assert d["dimension"] == DIM
+    assert d["peso_bytes"] > 0
+    assert isinstance(d["tensor_b64"], str) and d["tensor_b64"]
+    # Round-trip: el paquete exportado puede reimportarse como vector normalizado.
+    r2 = client.post("/api/neuralese/ingestar-paquete", json={"paquete": d})
+    assert r2.status_code == 200
+    assert r2.json()["total_docs"] == 1
+
+
+def test_thought_packet_motor_cargando_es_503(client: TestClient):
+    """Sin motor (aún cargando), el paquete debe fallar con 503."""
+    import app_neuralese as app_mod
+
+    with patch.object(app_mod, "_MOTOR", None):
+        r = client.post(
+            "/api/neuralese/thought-packet",
+            json={"etiqueta": "x", "texto": "y", "num_steps": 4},
+        )
+    assert r.status_code == 503

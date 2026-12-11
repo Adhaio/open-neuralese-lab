@@ -1,20 +1,15 @@
-import os
-os.environ.setdefault("HF_HOME", r"J:\huggingface_cache")
-os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
-
-import asyncio
-import time
+﻿import asyncio, os, time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import List
-
-import torch
-import torch.nn.functional as F
-from fastapi import FastAPI, HTTPException
+import torch, torch.nn.functional as F
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
+from src.neuralese_engine import MotorNeuralese, extraer_texto_archivo, trocear_texto
 
-from src.neuralese_engine import MotorNeuralese
+os.environ.setdefault("HF_HOME", r"J:\huggingface_cache")
+os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 
 _MOTOR: MotorNeuralese | None = None
 _LOCK = asyncio.Lock()
@@ -32,22 +27,45 @@ DOCS_DEMO = [
     "Log #08 [Singapore]: Throughput drop on LLM-SG1 occurred because PCIe bus downgraded from Gen5 x16 to Gen3 x4.",
 ]
 
+def _generar_100_docs() -> List[str]:
+    subs = ["Storage-NVMe", "Auth-Gateway", "Billing-Worker", "Edge-Proxy", "Vector-Index", "Telemetry-Bus", "GPU-Scheduler", "DNS-Cache"]
+    cius = ["Hanoi", "Tokyo", "Madrid", "Frankfurt", "Singapore", "Seoul", "Sydney", "Toronto"]
+    docs = [f"Log #{i:03d} [{cius[i % len(cius)]}]: Subsystem {subs[i % len(subs)]}-{i:02d} nominal {120 + (i * 7) % 400} req/s, p99 {14 + (i * 5) % 65}ms." for i in range(1, 93)]
+    return docs + DOCS_DEMO
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global _MOTOR
+    global _MOTOR, _MEMORIA_DOCS, _BANCO_LATENTE
     _MOTOR = await asyncio.to_thread(MotorNeuralese, auto_warmup=True)
+    guardado = _MOTOR.cargar_memoria()
+    if guardado is not None:
+        _MEMORIA_DOCS, _BANCO_LATENTE = guardado
     yield
 
-app = FastAPI(title="Neuralese Lab HUD", lifespan=lifespan)
+app = FastAPI(title="Open Neuralese Engine", lifespan=lifespan)
 
 class IngestaReq(BaseModel):
     documentos: List[str]
     num_steps: int = 16
+    acumular: bool = False
 
 class ConsultaReq(BaseModel):
     pregunta: str
     num_steps: int = 16
-    top_k: int = 2
+    top_k: int = 3
+    sintetizar: bool = True
+
+class PaqueteExportReq(BaseModel):
+    etiqueta: str
+    texto: str
+    num_steps: int = 16
+
+class PaqueteImportReq(BaseModel):
+    paquete: dict
+
+@app.get("/")
+async def index():
+    return FileResponse(Path(__file__).parent / "web" / "index.html")
 
 @app.get("/app.js")
 async def serve_js():
@@ -57,103 +75,113 @@ async def serve_js():
 async def serve_web_js():
     return FileResponse(Path(__file__).parent / "web" / "app.js", media_type="application/javascript")
 
-@app.get("/")
-async def index():
-    return FileResponse(Path(__file__).parent / "web" / "index.html")
+@app.get("/api/estado")
+async def api_estado():
+    kb = round((_BANCO_LATENTE.nelement() * 4) / 1024.0, 1) if _BANCO_LATENTE is not None else 0.0
+    return {"listo": _MOTOR is not None, "documentos_en_memoria": len(_MEMORIA_DOCS), "memoria_kb": kb}
 
 @app.get("/api/demo-docs")
 async def demo_docs():
     return {"documentos": DOCS_DEMO}
 
-@app.post("/api/ingestar")
-async def api_ingestar(req: IngestaReq):
+@app.get("/api/stress-docs")
+async def stress_docs():
+    return {"documentos": _generar_100_docs()}
+
+async def _digerir_lista(fragmentos: List[str], num_steps: int, acumular: bool) -> dict:
     global _MEMORIA_DOCS, _BANCO_LATENTE
     if _MOTOR is None:
         raise HTTPException(503, "Motor cargando...")
-    docs_limpios = [d.strip() for d in req.documentos if d.strip()]
-    if not docs_limpios:
-        raise HTTPException(400, "Envía al menos un documento.")
-
     async with _LOCK:
         def _run():
             t0 = time.perf_counter()
-            vecs = []
-            toks = 0
-            for d in docs_limpios:
+            vecs, toks = [], 0
+            for d in fragmentos:
                 toks += len(_MOTOR.tokenizer.encode(d))
-                vecs.append(_MOTOR.pensar_latente(d, num_steps=req.num_steps)["vector"])
-            banco = F.normalize(torch.stack(vecs), dim=-1)
-            dt = (time.perf_counter() - t0) * 1000.0
-            kb = (banco.nelement() * 4) / 1024.0
-            return banco, dt, toks, kb
+                vecs.append(_MOTOR.pensar_latente(d, num_steps=num_steps)["vector"])
+            nuevo = F.normalize(torch.stack(vecs), dim=-1)
+            if acumular and _BANCO_LATENTE is not None and _MEMORIA_DOCS:
+                banco_f = torch.cat([_BANCO_LATENTE, nuevo], dim=0)
+                docs_f = _MEMORIA_DOCS + fragmentos
+            else:
+                banco_f, docs_f = nuevo, fragmentos
+            _MOTOR.guardar_memoria(docs_f, banco_f)
+            return docs_f, banco_f, (time.perf_counter() - t0) * 1000.0, toks, (banco_f.nelement() * 4) / 1024.0
+        _MEMORIA_DOCS, _BANCO_LATENTE, dt_ms, toks, kb = await asyncio.to_thread(_run)
+    return {"ok": True, "total_docs": len(_MEMORIA_DOCS), "tokens_comprimidos": toks, "tiempo_ms": round(dt_ms, 1), "memoria_kb": round(kb, 1)}
 
-        banco, dt_ms, toks, kb = await asyncio.to_thread(_run)
-        _MEMORIA_DOCS = docs_limpios
-        _BANCO_LATENTE = banco
+@app.post("/api/ingestar")
+async def api_ingestar(req: IngestaReq):
+    frags = [f for d in req.documentos for f in trocear_texto(d)]
+    if not frags:
+        raise HTTPException(400, "Envía al menos un documento válido.")
+    return await _digerir_lista(frags, req.num_steps, req.acumular)
 
-    return {
-        "ok": True,
-        "total_docs": len(docs_limpios),
-        "tokens_comprimidos": toks,
-        "tiempo_ms": round(dt_ms, 1),
-        "memoria_kb": round(kb, 1),
-    }
+@app.post("/api/subir-archivo")
+async def api_subir_archivo(archivo: UploadFile = File(...), num_steps: int = Form(16), acumular: bool = Form(True)):
+    raw = await archivo.read()
+    if not raw:
+        raise HTTPException(400, "Archivo vacío.")
+    texto = await asyncio.to_thread(extraer_texto_archivo, archivo.filename or "doc.txt", raw)
+    frags = [f"[{archivo.filename}] {t}" for t in trocear_texto(texto)]
+    if not frags:
+        raise HTTPException(400, "No se extrajo texto legible.")
+    res = await _digerir_lista(frags, num_steps, acumular)
+    res["archivo"], res["fragmentos_nuevos"] = archivo.filename, len(frags)
+    return res
 
 @app.post("/api/comparar")
 async def api_comparar(req: ConsultaReq):
-    if _MOTOR is None or _BANCO_LATENTE is None:
-        raise HTTPException(400, "Primero digiere documentos en la memoria latente.")
+    if _MOTOR is None or _BANCO_LATENTE is None or not _MEMORIA_DOCS:
+        raise HTTPException(400, "Primero digiere documentos o sube un archivo.")
     pregunta = req.pregunta.strip()
     if not pregunta:
         raise HTTPException(400, "Escribe una pregunta.")
-
     async with _LOCK:
         def _eval():
-            # 1. Modo Clásico (lee todos los textos en tokens)
-            texto_full = "\n".join(_MEMORIA_DOCS)
-            prompt_clasico = f"Logs:\n{texto_full}\n\nQuestion: {pregunta}"
-            toks_clasico = len(_MOTOR.tokenizer.encode(prompt_clasico))
-            if toks_clasico <= 4096:
-                res_c = _MOTOR.pensar_latente(prompt_clasico, num_steps=req.num_steps)
-                ms_clasico = res_c["latencia_ms"]
-                colapso_clasico = False
-            else:
-                ms_clasico = 0.0
-                colapso_clasico = True
-
-            # 2. Modo Neuralese Multi-Hop (0 tokens de contexto leídos)
-            res_n = _MOTOR.pensar_multihop(
-                pregunta, _BANCO_LATENTE, top_k=req.top_k, num_steps=req.num_steps
-            )
-            toks_neuralese = len(_MOTOR.tokenizer.encode(pregunta))
-            hallazgos = [
-                {"indice": i + 1, "texto": _MEMORIA_DOCS[i]} for i in res_n["indices"]
-            ]
-
-            ahorro = round((1.0 - toks_neuralese / max(1, toks_clasico)) * 100.0, 1)
-            speedup = (
-                round(ms_clasico / max(0.1, res_n["latencia_ms"]), 1)
-                if not colapso_clasico
-                else None
-            )
-
+            prompt_c = f"Logs:\n" + "\n".join(_MEMORIA_DOCS) + f"\n\nQuestion: {pregunta}"
+            toks_c = len(_MOTOR.tokenizer.encode(prompt_c))
+            colapso = toks_c > 4096
+            ms_c = 0.0 if colapso else _MOTOR.pensar_latente(prompt_c, num_steps=req.num_steps)["latencia_ms"]
+            res_n = _MOTOR.pensar_enjambre_multihop(pregunta, _BANCO_LATENTE, docs_texto=_MEMORIA_DOCS, top_k=req.top_k, num_steps=req.num_steps)
+            toks_n = len(_MOTOR.tokenizer.encode(pregunta))
+            hallazgos = [{"indice": i + 1, "texto": _MEMORIA_DOCS[i]} for i in res_n["indices"]]
+            resp_dir, motor_s, ms_s = "", "ninguno", 0.0
+            if req.sintetizar and hallazgos:
+                ts0 = time.perf_counter()
+                resp_dir, motor_s = _MOTOR.sintetizar_respuesta(pregunta, [h["texto"] for h in hallazgos], num_steps=max(8, req.num_steps // 2))
+                ms_s = (time.perf_counter() - ts0) * 1000.0
             return {
-                "clasico": {
-                    "ms": round(ms_clasico, 1),
-                    "tokens": toks_clasico,
-                    "colapso_4096": colapso_clasico,
-                },
-                "neuralese": {
-                    "ms": round(res_n["latencia_ms"], 1),
-                    "tokens": toks_neuralese,
-                    "bucles": req.num_steps,
-                    "hallazgos": hallazgos,
-                },
-                "ahorro_tokens_pct": ahorro,
-                "speedup_x": speedup,
+                "respuesta_directa": resp_dir, "motor_sintesis": motor_s, "ms_sintesis": round(ms_s, 1), "confianza": res_n["confianza"],
+                "clasico": {"ms": round(ms_c, 1), "tokens": toks_c, "colapso_4096": colapso},
+                "neuralese": {"ms": round(res_n["latencia_ms"], 1), "tokens": toks_n, "bucles": req.num_steps, "hallazgos": hallazgos},
+                "ahorro_tokens_pct": round((1.0 - toks_n / max(1, toks_c)) * 100.0, 1),
+                "speedup_x": None if colapso else round(ms_c / max(0.1, res_n["latencia_ms"]), 1),
             }
-
         return await asyncio.to_thread(_eval)
+
+@app.post("/api/neuralese/thought-packet")
+async def api_exportar_paquete(req: PaqueteExportReq):
+    if _MOTOR is None:
+        raise HTTPException(503, "Motor cargando...")
+    async with _LOCK:
+        return await asyncio.to_thread(lambda: _MOTOR.exportar_paquete_latente(req.etiqueta, _MOTOR.pensar_latente(req.texto, num_steps=req.num_steps)["vector"]))
+
+@app.post("/api/neuralese/ingestar-paquete")
+async def api_importar_paquete(req: PaqueteImportReq):
+    global _MEMORIA_DOCS, _BANCO_LATENTE
+    if _MOTOR is None:
+        raise HTTPException(503, "Motor cargando...")
+    async with _LOCK:
+        def _unpack():
+            vec = _MOTOR.importar_paquete_latente(req.paquete).unsqueeze(0)
+            etiq = f"[ONP-Packet] {req.paquete.get('etiqueta', 'Pensamiento externo')}"
+            banco = torch.cat([_BANCO_LATENTE, vec], dim=0) if (_BANCO_LATENTE is not None and _MEMORIA_DOCS) else vec
+            docs = (_MEMORIA_DOCS + [etiq]) if (_BANCO_LATENTE is not None and _MEMORIA_DOCS) else [etiq]
+            _MOTOR.guardar_memoria(docs, banco)
+            return len(docs), round((banco.nelement() * 4) / 1024.0, 1)
+        total, kb = await asyncio.to_thread(_unpack)
+    return {"ok": True, "total_docs": total, "memoria_kb": kb}
 
 if __name__ == "__main__":
     import uvicorn
