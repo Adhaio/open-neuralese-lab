@@ -103,6 +103,8 @@
   }
   .badge.danger { background: rgba(255,84,112,.15); color: var(--warn); border: 1px solid rgba(255,84,112,.4); }
   .badge.good { background: rgba(74,222,128,.12); color: var(--ok); border: 1px solid rgba(74,222,128,.35); }
+  .badge.hw-gpu { background: rgba(41,211,194,.12); color: var(--accent); border: 1px solid var(--accent-dim); align-self: center; }
+  .badge.hw-ram { background: rgba(251,191,36,.12); color: #fbbf24; border: 1px solid rgba(251,191,36,.4); align-self: center; }
   .findings { margin-top: 10px; display: grid; gap: 8px; }
   .finding {
     border-left: 2px solid var(--accent-dim); background: #0d1522;
@@ -143,6 +145,7 @@
 <header>
   <h1><span class="glow">NEURALESE</span> LAB</h1>
   <span class="sub">Inferencia recurrente en espacio latente — 0 tokens intermedios</span>
+  <span id="hw-badge" class="badge hw-ram" hidden>Consultando hardware…</span>
 </header>
 
 <main>
@@ -165,6 +168,19 @@
         <input type="number" id="steps" value="16" min="1" max="256">
       </label>
       <span id="estado-ingesta" class="status"></span>
+    </div>
+    <div class="row" style="margin-bottom:10px">
+      <span class="chip on">🧠 Repo-Brain (Indexar Código)</span>
+      <label style="flex:1; min-width:240px">Ruta local del repo
+        <input type="text" id="repo-ruta" value="J:\neuralese_lab" style="width:100%; margin-top:4px" spellcheck="false">
+      </label>
+      <button id="btn-indexar-repo" onclick="indexarRepo()">📦 Indexar Carpeta</button>
+      <span id="estado-repo" class="status"></span>
+    </div>
+    <div id="metricas-repo" class="metrics" hidden>
+      <div class="metric"><div class="k">Funciones/Clases</div><div class="v" id="m-repo-unidades">–</div></div>
+      <div class="metric"><div class="k">Tiempo</div><div class="v" id="m-repo-ms">–</div></div>
+      <div class="metric"><div class="k">Memoria</div><div class="v" id="m-repo-kb">–</div></div>
     </div>
     <textarea id="docs" placeholder="Un documento por línea…" spellcheck="false"></textarea>
     <div class="row" style="margin-top:12px">

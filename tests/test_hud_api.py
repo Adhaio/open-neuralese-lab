@@ -99,6 +99,10 @@ def test_index_sirve_hud(client: TestClient):
         "id=\"input-archivo\"",
         "id=\"card-directa\"",
         "RESPUESTA DIRECTA",
+        "id=\"hw-badge\"",
+        "Repo-Brain (Indexar Código)",
+        "id=\"repo-ruta\"",
+        "id=\"btn-indexar-repo\"",
     ):
         assert marca in cuerpo
 
@@ -108,7 +112,7 @@ def test_app_js_sirve_y_sin_librerias_externas(client: TestClient):
     assert r.status_code == 200
     assert "javascript" in r.headers["content-type"]
     cuerpo = r.text
-    for fn in ("cargarEstado", "cargarStress", "subirArchivo", "respuesta_directa"):
+    for fn in ("cargarEstado", "cargarStress", "subirArchivo", "respuesta_directa", "indexarRepo", "pintaHardware"):
         assert fn in cuerpo
 
 
@@ -214,6 +218,34 @@ def test_subir_archivo_sin_texto_legible_es_400(client: TestClient):
         files={"archivo": ("basura.log", b"   \n\n  ", "text/plain")},
     )
     assert r.status_code == 400
+
+
+def test_indexar_repo_exito(client: TestClient, tmp_path: Path):
+    """Repo-Brain: indexa funciones y clases de un repo temporal y reporta métricas."""
+    repo = tmp_path / "repo_demo"
+    repo.mkdir()
+    (repo / "modulo.py").write_text(
+        "def helper():\n    return 1\n\n\nclass Demo:\n    pass\n",
+        encoding="utf-8",
+    )
+    r = client.post("/api/indexar-repo", json={"ruta": str(repo), "num_steps": 4})
+    assert r.status_code == 200
+    d = r.json()
+    assert d["ok"] is True
+    assert d["total_docs"] == 2  # 1 función + 1 clase extraídas por el AST
+    assert d["tiempo_ms"] >= 0.0
+    assert d["memoria_kb"] > 0.0
+    import app_neuralese as app_mod
+
+    # La memoria queda poblada con las unidades del repo (formato [CODE:...]).
+    assert len(app_mod._MEMORIA_DOCS) == 2
+    assert all(doc.startswith("[CODE:") for doc in app_mod._MEMORIA_DOCS)
+
+
+def test_indexar_repo_ruta_inexistente_es_400(client: TestClient):
+    r = client.post("/api/indexar-repo", json={"ruta": r"J:\ruta\que\no\existe"})
+    assert r.status_code == 400
+    assert "Ruta inválida" in r.json()["detail"]
 
 
 def test_comparar_antes_de_ingestar_es_400(client: TestClient):

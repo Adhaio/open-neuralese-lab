@@ -34,9 +34,26 @@ function pintaMetricasIngesta(d) {
   $("metricas-ingesta").hidden = false;
 }
 
+function pintaHardware(hw = {}) {
+  const badge = $("hw-badge");
+  const gpu = hw.gpu || "desconocido";
+  const perfil = hw.perfil || "";
+  const esRam = !hw.dispositivo || hw.dispositivo === "cpu" || String(perfil).startsWith("ram");
+  if (esRam) {
+    badge.className = "badge hw-ram";
+    badge.textContent = `🧮 Co-Procesador RAM${perfil ? " · " + perfil : ""}`;
+  } else {
+    badge.className = "badge hw-gpu";
+    badge.textContent = `🚀 GPU · ${perfil || "gpu"}`;
+  }
+  badge.title = `Hardware: ${gpu} · perfil: ${perfil || "?"}`;
+  badge.hidden = false;
+}
+
 async function cargarEstado() {
   try {
     const e = await apiJson("/api/estado");
+    pintaHardware(e.hardware || {});
     const n = e.documentos_en_memoria;
     const chipMotor = `<span class="chip ${e.listo ? "on" : ""}">Motor: <b>${e.listo ? "listo" : "cargando"}</b></span>`;
     if (n > 0) {
@@ -50,6 +67,33 @@ async function cargarEstado() {
     }
   } catch (err) {
     $("estado-memoria").innerHTML = `<span class="chip">Error consultando estado: ${err.message}</span>`;
+  }
+}
+
+async function indexarRepo() {
+  const ruta = $("repo-ruta").value.trim();
+  if (!ruta) {
+    setEstado("estado-repo", "Indica una ruta local de repositorio", "err");
+    return;
+  }
+  setBusy("btn-indexar-repo", true, "Indexando…");
+  setEstado("estado-repo", `Indexando ${ruta} en espacio latente…`);
+  try {
+    const d = await apiJson("/api/indexar-repo", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ruta, num_steps: Number($("steps").value) || 16 }),
+    });
+    $("m-repo-unidades").textContent = d.total_docs;
+    $("m-repo-ms").textContent = d.tiempo_ms + " ms";
+    $("m-repo-kb").textContent = d.memoria_kb + " KB";
+    $("metricas-repo").hidden = false;
+    setEstado("estado-repo", `Repo-Brain: ${d.total_docs} funciones/clases indexadas`, "ok");
+    cargarEstado(); // refresca memoria viva e insignia de hardware
+  } catch (e) {
+    setEstado("estado-repo", "Error indexando repo: " + e.message, "err");
+  } finally {
+    setBusy("btn-indexar-repo", false);
   }
 }
 
