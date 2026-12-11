@@ -13,10 +13,15 @@ MODEL_ID_DEFAULT = "tomg-group-umd/huginn-0125"
 MEMORIA_PATH_DEFAULT = Path(__file__).resolve().parent.parent / "artifacts" / "memoria_viva.pt"
 
 def detectar_perfil_hardware() -> dict:
-    if not torch.cuda.is_available():
-        return {"dispositivo": "cpu", "gpu": "CPU", "vram_gb": 0.0, "perfil": "cpu-universal", "batch_ingesta": 2, "steps_default": 12, "dtype_banco": torch.float32}
-    props = torch.cuda.get_device_properties(0)
-    vram_gb = round(props.total_memory / (1024 ** 3), 1)
+    """Detecta VRAM libre real y salta automáticamente a RAM (CPU) si la GPU está ocupada por otro modelo."""
+    forzado = os.environ.get("NEURALESE_DEVICE", "").strip().lower()
+    if forzado == "cpu" or not torch.cuda.is_available():
+        return {"dispositivo": "cpu", "gpu": "CPU (Modo Co-Procesador en RAM)", "vram_gb": 0.0, "vram_libre_gb": 0.0, "perfil": "ram-coprocessor", "batch_ingesta": 4, "steps_default": 12, "dtype_banco": torch.float32}
+    libre_bytes, total_bytes = torch.cuda.mem_get_info(0)
+    vram_gb = round(total_bytes / (1024 ** 3), 1)
+    libre_gb = round(libre_bytes / (1024 ** 3), 1)
+    if libre_gb < 7.5:
+        return {"dispositivo": "cpu", "gpu": f"CPU (GPU ocupada: {libre_gb}GB libres)", "vram_gb": vram_gb, "vram_libre_gb": libre_gb, "perfil": "ram-coprocessor", "batch_ingesta": 4, "steps_default": 12, "dtype_banco": torch.float32}
     if vram_gb <= 9.0:
         perfil, batch, steps, dt_banco = "eficiente-8gb", 2, 12, torch.float16
     elif vram_gb <= 18.0:
@@ -25,7 +30,7 @@ def detectar_perfil_hardware() -> dict:
         perfil, batch, steps, dt_banco = "alto-rendimiento-24gb", 16, 24, torch.float32
     else:
         perfil, batch, steps, dt_banco = "maximo-32gb+", 32, 32, torch.float32
-    return {"dispositivo": "cuda", "gpu": props.name, "vram_gb": vram_gb, "perfil": perfil, "batch_ingesta": batch, "steps_default": steps, "dtype_banco": dt_banco}
+    return {"dispositivo": "cuda", "gpu": torch.cuda.get_device_name(0), "vram_gb": vram_gb, "vram_libre_gb": libre_gb, "perfil": perfil, "batch_ingesta": batch, "steps_default": steps, "dtype_banco": dt_banco}
 
 def extraer_texto_archivo(nombre: str, contenido: bytes) -> str:
     if Path(nombre).suffix.lower() == ".pdf":
