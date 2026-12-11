@@ -1,4 +1,4 @@
-﻿import os
+import os
 os.environ['HF_HOME'] = r'J:\huggingface_cache'
 os.environ['HF_HUB_DISABLE_SYMLINKS_WARNING'] = '1'
 
@@ -157,10 +157,10 @@ class MotorNeuralese:
             torch.cuda.synchronize()
         return {"indices": top_indices, "latencia_ms": (time.perf_counter() - t0) * 1000.0, "confianza": round(conf, 4), "tokens_generados": 0}
 
-    def exportar_paquete_latente(self, etiqueta: str, vector: torch.Tensor) -> dict:
+    def exportar_paquete_latente(self, etiqueta: str, vector: torch.Tensor, modalidad: str = "texto") -> dict:
         buf = io.BytesIO()
         torch.save(vector.detach().cpu().to(torch.float16), buf)
-        return {"protocolo": "ONP-v1", "modelo": self.model_id, "dimension": int(vector.numel()), "etiqueta": etiqueta, "peso_bytes": len(buf.getvalue()), "tensor_b64": base64.b64encode(buf.getvalue()).decode("ascii")}
+        return {"protocolo": "ONP-v1", "modalidad": modalidad, "modelo": self.model_id, "dimension": int(vector.numel()), "etiqueta": etiqueta, "peso_bytes": len(buf.getvalue()), "tensor_b64": base64.b64encode(buf.getvalue()).decode("ascii")}
 
     def importar_paquete_latente(self, paquete: dict) -> torch.Tensor:
         vec = torch.load(io.BytesIO(base64.b64decode(paquete["tensor_b64"])), map_location=self.device, weights_only=True).float()

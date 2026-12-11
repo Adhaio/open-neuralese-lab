@@ -174,7 +174,7 @@ async def api_importar_paquete(req: PaqueteImportReq):
     async with _LOCK:
         def _unpack():
             vec = _MOTOR.importar_paquete_latente(req.paquete).unsqueeze(0)
-            etiq = f"[ONP-Packet] {req.paquete.get('etiqueta', 'Pensamiento externo')}"
+            mod = req.paquete.get("modalidad", "texto"); etiq = f"[ONP:{mod}] {req.paquete.get('etiqueta', 'Pensamiento externo')}"
             banco = torch.cat([_BANCO_LATENTE, vec], dim=0) if (_BANCO_LATENTE is not None and _MEMORIA_DOCS) else vec
             docs = (_MEMORIA_DOCS + [etiq]) if (_BANCO_LATENTE is not None and _MEMORIA_DOCS) else [etiq]
             _MOTOR.guardar_memoria(docs, banco)
