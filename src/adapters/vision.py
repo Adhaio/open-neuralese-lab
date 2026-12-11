@@ -1,4 +1,4 @@
-﻿import io, time
+import io, time
 from pathlib import Path
 import torch, torch.nn as nn, torch.nn.functional as F
 from PIL import Image
@@ -35,7 +35,7 @@ class AdaptadorVision:
     def imagen_a_tensor(origen: str | Path | bytes) -> torch.Tensor:
         img = Image.open(io.BytesIO(origen)) if isinstance(origen, bytes) else Image.open(origen)
         img = img.convert("RGB").resize((32, 32), Image.Resampling.BILINEAR)
-        arr = torch.tensor(list(img.getdata()), dtype=torch.float32).view(32, 32, 3).permute(2, 0, 1) / 255.0
+        arr = torch.frombuffer(bytearray(img.tobytes()), dtype=torch.uint8).to(torch.float32).view(32, 32, 3).permute(2, 0, 1) / 255.0
         return arr.unsqueeze(0)
 
     @torch.no_grad()
