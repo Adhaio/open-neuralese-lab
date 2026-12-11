@@ -1,4 +1,4 @@
-﻿import os
+import os
 os.environ.setdefault("HF_HOME", r"J:\huggingface_cache")
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 
@@ -48,6 +48,14 @@ class ConsultaReq(BaseModel):
     pregunta: str
     num_steps: int = 16
     top_k: int = 2
+
+@app.get("/app.js")
+async def serve_js():
+    return FileResponse(Path(__file__).parent / "web" / "app.js", media_type="application/javascript")
+
+@app.get("/web/app.js")
+async def serve_web_js():
+    return FileResponse(Path(__file__).parent / "web" / "app.js", media_type="application/javascript")
 
 @app.get("/")
 async def index():
