@@ -9,6 +9,7 @@ import torch, torch.nn.functional as F
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
+from src.adapters.codigo import AdaptadorCodigo
 from src.neuralese_engine import MotorNeuralese, extraer_texto_archivo, trocear_texto
 
 os.environ.setdefault("HF_HOME", r"J:\huggingface_cache")
@@ -77,6 +78,35 @@ async def serve_js():
 @app.get("/web/app.js")
 async def serve_web_js():
     return FileResponse(Path(__file__).parent / "web" / "app.js", media_type="application/javascript")
+
+class RepoReq(BaseModel):
+    ruta: str
+    num_steps: int = 16
+
+@app.post("/api/indexar-repo")
+async def api_indexar_repo(req: RepoReq):
+    global _MEMORIA_DOCS, _BANCO_LATENTE
+    if _MOTOR is None:
+        raise HTTPException(503, "Motor cargando...")
+    ruta_p = Path(req.ruta)
+    if not ruta_p.exists() or not ruta_p.is_dir():
+        raise HTTPException(400, f"Ruta inválida: {req.ruta}")
+    async with _LOCK:
+        def _idx():
+            t0 = time.perf_counter()
+            rb = AdaptadorCodigo(_MOTOR)
+            res = rb.indexar_repositorio(ruta_p, num_steps=req.num_steps)
+            if not res["unidades"]:
+                return [], None, 0.0, 0.0
+            docs = [u["texto_latente"] for u in res["unidades"]]
+            banco = res["banco"]
+            _MOTOR.guardar_memoria(docs, banco)
+            return docs, banco, (time.perf_counter() - t0) * 1000.0, (banco.nelement() * 4) / 1024.0
+        docs_f, banco_f, dt_ms, kb = await asyncio.to_thread(_idx)
+        if not docs_f:
+            raise HTTPException(400, "No se encontraron archivos .py en esa carpeta.")
+        _MEMORIA_DOCS, _BANCO_LATENTE = docs_f, banco_f
+    return {"ok": True, "total_docs": len(_MEMORIA_DOCS), "tiempo_ms": round(dt_ms, 1), "memoria_kb": round(kb, 1)}
 
 @app.get("/api/estado")
 async def api_estado():
