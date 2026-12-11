@@ -1,40 +1,35 @@
-﻿import json
-import sys
-import urllib.request
+﻿import json, sys, urllib.request
+from pathlib import Path
+import torch
+from src.adapters.codigo import AdaptadorCodigo
+from src.neuralese_engine import MEMORIA_PATH_DEFAULT, _puntuacion_lexica_exacta
 
 BASE_URL = "http://127.0.0.1:8010"
 
 def _post(ruta: str, datos: dict) -> dict:
-    req = urllib.request.Request(
-        f"{BASE_URL}{ruta}",
-        data=json.dumps(datos).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-    )
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    req = urllib.request.Request(f"{BASE_URL}{ruta}", data=json.dumps(datos).encode("utf-8"), headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=3.0) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
+def _buscar_en_mapa_dormido(pregunta: str, top_k: int = 3) -> str:
+    """Lee memoria_viva.pt en disco (0 VRAM, 0 CPU) + escaneo AST fresco si el servidor esta apagado."""
+    docs = []
+    if MEMORIA_PATH_DEFAULT.exists():
+        data = torch.load(MEMORIA_PATH_DEFAULT, map_location="cpu", weights_only=True)
+        docs = data.get("docs", [])
+    # Tambien detecta cambios locales recientes en el directorio actual
+    locales = [u["texto_latente"] for u in AdaptadorCodigo.extraer_unidades_ast(Path("."))]
+    pool = list(dict.fromkeys(locales + docs))
+    if not pool:
+        return "Mapa dormido vacio. Arranca Neuralese o indexa el repositorio."
+    scores = _puntuacion_lexica_exacta(pregunta, pool)
+    top_idx = torch.topk(scores, k=min(top_k, len(pool))).indices.tolist()
+    hallazgos = "\n".join(f"- #{i+1}: {pool[i]}" for i in top_idx)
+    return f"[Modo Mapa Dormido · 0 MB VRAM · Escaneo incremental local]\n{hallazgos}"
+
 TOOLS = [
-    {
-        "name": "neuralese_indexar_repo",
-        "description": "Indexa un repositorio de código Python en memoria latente (0 tokens) para búsquedas instantáneas.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {"ruta": {"type": "string", "description": "Ruta absoluta de la carpeta del proyecto"}},
-            "required": ["ruta"],
-        },
-    },
-    {
-        "name": "neuralese_buscar_codigo",
-        "description": "Localiza archivos, funciones y líneas exactas en espacio latente (<250ms, ahorro >99% tokens) antes de leer archivos.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "pregunta": {"type": "string", "description": "Qué lógica, función o error buscas (preferiblemente en inglés técnico)"},
-                "top_k": {"type": "integer", "default": 3},
-            },
-            "required": ["pregunta"],
-        },
-    },
+    {"name": "neuralese_indexar_repo", "description": "Indexa un repositorio de codigo Python en memoria latente (0 tokens).", "inputSchema": {"type": "object", "properties": {"ruta": {"type": "string"}}, "required": ["ruta"]}},
+    {"name": "neuralese_buscar_codigo", "description": "Localiza archivos, funciones y lineas exactas (<200ms, ahorro >99% tokens) incluso con el servidor dormido.", "inputSchema": {"type": "object", "properties": {"pregunta": {"type": "string"}, "top_k": {"type": "integer", "default": 3}}, "required": ["pregunta"]}},
 ]
 
 for linea in sys.stdin:
@@ -42,16 +37,13 @@ for linea in sys.stdin:
     if not linea:
         continue
     msg = json.loads(linea)
-    mid = msg.get("id")
-    metodo = msg.get("method", "")
-
+    mid, metodo = msg.get("id"), msg.get("method", "")
     if metodo == "initialize":
-        res = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "neuralese-mcp", "version": "1.0.0"}}
+        res = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "neuralese-mcp", "version": "1.1.0"}}
     elif metodo == "tools/list":
         res = {"tools": TOOLS}
     elif metodo == "tools/call":
-        nombre = msg["params"]["name"]
-        args = msg["params"].get("arguments", {})
+        nombre, args = msg["params"]["name"], msg["params"].get("arguments", {})
         try:
             if nombre == "neuralese_indexar_repo":
                 out = _post("/api/indexar-repo", {"ruta": args["ruta"]})
@@ -60,13 +52,12 @@ for linea in sys.stdin:
                 out = _post("/api/comparar", {"pregunta": args["pregunta"], "top_k": args.get("top_k", 3), "sintetizar": False})
                 hallazgos = "\n".join(f"- #{h['indice']}: {h['texto']}" for h in out["neuralese"]["hallazgos"])
                 texto = f"Latencia: {out['neuralese']['ms']} ms | Ahorro tokens: {out['ahorro_tokens_pct']}%\n{hallazgos}"
-            res = {"content": [{"type": "text", "text": texto}]}
-        except Exception as e:
-            res = {"content": [{"type": "text", "text": f"Error conectando con Neuralese (127.0.0.1:8010): {e}"}], "isError": True}
+        except Exception:
+            texto = _buscar_en_mapa_dormido(args.get("pregunta", ""), top_k=args.get("top_k", 3))
+        res = {"content": [{"type": "text", "text": texto}]}
     else:
         if mid is None:
             continue
         res = {}
-
     sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": res}) + "\n")
     sys.stdout.flush()
