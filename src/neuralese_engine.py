@@ -12,14 +12,32 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 MODEL_ID_DEFAULT = "tomg-group-umd/huginn-0125"
 MEMORIA_PATH_DEFAULT = Path(__file__).resolve().parent.parent / "artifacts" / "memoria_viva.pt"
 
+import subprocess
+
+def leer_vram_real_gpu() -> tuple[float, float] | None:
+    """Detecta (usada_gb, total_gb) en NVIDIA (nvidia-smi) y AMD ROCm / CUDA (mem_get_info)."""
+    try:
+        out = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"],
+            encoding="utf-8", timeout=1.5
+        ).strip().splitlines()[0]
+        usada_mb, total_mb = [float(x.strip()) for x in out.split(",")]
+        return round(usada_mb / 1024.0, 2), round(total_mb / 1024.0, 1)
+    except Exception:
+        pass
+    try:
+        if torch.cuda.is_available():
+            libre, total = torch.cuda.mem_get_info(0)
+            return round((total - libre) / (1024 ** 3), 2), round(total / (1024 ** 3), 1)
+    except Exception:
+        pass
+    return None
 def detectar_perfil_hardware() -> dict:
     """Detecta VRAM libre real y salta automáticamente a RAM (CPU) si la GPU está ocupada por otro modelo."""
     forzado = os.environ.get("NEURALESE_DEVICE", "").strip().lower()
     if forzado == "cpu" or not torch.cuda.is_available():
         return {"dispositivo": "cpu", "gpu": "CPU (Modo Co-Procesador en RAM)", "vram_gb": 0.0, "vram_libre_gb": 0.0, "perfil": "ram-coprocessor", "batch_ingesta": 4, "steps_default": 6, "dtype_banco": torch.float16}
-    libre_bytes, total_bytes = torch.cuda.mem_get_info(0)
-    vram_gb = round(total_bytes / (1024 ** 3), 1)
-    libre_gb = round(libre_bytes / (1024 ** 3), 1)
+    smi = leer_vram_real_gpu(); usada_real, vram_gb = smi if smi else (0.0, 0.0); libre_gb = round(max(0.0, vram_gb - usada_real), 1)
     if libre_gb < 7.5:
         return {"dispositivo": "cpu", "gpu": f"CPU (GPU ocupada: {libre_gb}GB libres)", "vram_gb": vram_gb, "vram_libre_gb": libre_gb, "perfil": "ram-coprocessor", "batch_ingesta": 4, "steps_default": 6, "dtype_banco": torch.float16}
     if vram_gb <= 9.0:

@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 import psutil
 from src.adapters.codigo import AdaptadorCodigo
-from src.neuralese_engine import MotorNeuralese, extraer_texto_archivo, trocear_texto
+from src.neuralese_engine import MotorNeuralese, leer_vram_real_gpu, extraer_texto_archivo, trocear_texto
 
 os.environ.setdefault("HF_HOME", r"J:\huggingface_cache")
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
@@ -117,15 +117,7 @@ async def api_telemetria_sistema():
     freq = psutil.cpu_freq()
     gpu_info = {"disponible": False, "nombre": "N/A", "vram_usada_gb": 0.0, "vram_total_gb": 0.0, "vram_pct": 0.0}
     if torch.cuda.is_available():
-        libre, total = torch.cuda.mem_get_info(0)
-        usada = total - libre
-        gpu_info = {
-            "disponible": True,
-            "nombre": torch.cuda.get_device_name(0),
-            "vram_usada_gb": round(usada / (1024 ** 3), 2),
-            "vram_total_gb": round(total / (1024 ** 3), 1),
-            "vram_pct": round((usada / max(1, total)) * 100.0, 1),
-        }
+        smi = leer_vram_real_gpu(); u_gb, t_gb = smi if smi else (0.0, 0.0); gpu_info = {"disponible": True, "nombre": torch.cuda.get_device_name(0), "vram_usada_gb": u_gb, "vram_total_gb": t_gb, "vram_pct": round((u_gb / max(0.1, t_gb)) * 100.0, 1)}
     hw = getattr(_MOTOR, "perfil_hw", {}) if _MOTOR else {}
     return {
         "modo_motor": hw.get("perfil", "cargando"),
