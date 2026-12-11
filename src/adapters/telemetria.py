@@ -1,4 +1,4 @@
-﻿import time
+import time
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -45,7 +45,7 @@ class AdaptadorTelemetria:
         # 1. Proyección directa a espacio latente (sin palabras ni tokens)
         emb = self.proyector(serie).to(dtype=next(self.motor.model.parameters()).dtype).unsqueeze(1)
         # 2. El núcleo recurrente de Huginn piensa sobre la señal física
-        out = self.motor.model(inputs_embeds=emb, num_steps=num_steps)
+        out = self.motor.model(input_ids=None, input_embeds=emb, num_steps=num_steps)
         h = out.latent_states.float()
         vec_10560 = F.normalize(torch.cat([h.mean(dim=1), h[:, -1, :]], dim=-1).squeeze(0), dim=-1)
 
