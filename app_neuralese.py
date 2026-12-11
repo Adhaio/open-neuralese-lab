@@ -1,4 +1,7 @@
-﻿import asyncio, os, time
+import os
+os.environ['HF_HOME'] = r'J:\huggingface_cache'
+os.environ['HF_HUB_DISABLE_SYMLINKS_WARNING'] = '1'
+import asyncio, os, time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import List

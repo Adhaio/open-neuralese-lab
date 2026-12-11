@@ -1,4 +1,7 @@
-﻿import base64, io, json, os, time, urllib.request
+import os
+os.environ['HF_HOME'] = r'J:\huggingface_cache'
+os.environ['HF_HUB_DISABLE_SYMLINKS_WARNING'] = '1'
+import base64, io, json, os, time, urllib.request
 from pathlib import Path
 import torch, torch.nn as nn, torch.nn.functional as F
 from pypdf import PdfReader
