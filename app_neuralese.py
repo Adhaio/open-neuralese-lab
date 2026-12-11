@@ -81,7 +81,7 @@ async def serve_web_js():
 @app.get("/api/estado")
 async def api_estado():
     kb = round((_BANCO_LATENTE.nelement() * 4) / 1024.0, 1) if _BANCO_LATENTE is not None else 0.0
-    return {"listo": _MOTOR is not None, "documentos_en_memoria": len(_MEMORIA_DOCS), "memoria_kb": kb}
+    hw = getattr(_MOTOR, "perfil_hw", {}) if _MOTOR else {}; return {"listo": _MOTOR is not None, "documentos_en_memoria": len(_MEMORIA_DOCS), "memoria_kb": kb, "hardware": {k: str(v) for k, v in hw.items()}}
 
 @app.get("/api/demo-docs")
 async def demo_docs():
@@ -98,11 +98,7 @@ async def _digerir_lista(fragmentos: List[str], num_steps: int, acumular: bool) 
     async with _LOCK:
         def _run():
             t0 = time.perf_counter()
-            vecs, toks = [], 0
-            for d in fragmentos:
-                toks += len(_MOTOR.tokenizer.encode(d))
-                vecs.append(_MOTOR.pensar_latente(d, num_steps=num_steps)["vector"])
-            nuevo = F.normalize(torch.stack(vecs), dim=-1)
+            toks = sum(len(_MOTOR.tokenizer.encode(d)) for d in fragmentos); nuevo = _MOTOR.pensar_lote_latente(fragmentos, num_steps=num_steps)
             if acumular and _BANCO_LATENTE is not None and _MEMORIA_DOCS:
                 banco_f = torch.cat([_BANCO_LATENTE, nuevo], dim=0)
                 docs_f = _MEMORIA_DOCS + fragmentos

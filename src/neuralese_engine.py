@@ -1,16 +1,31 @@
-import os
+﻿import os
 os.environ['HF_HOME'] = r'J:\huggingface_cache'
 os.environ['HF_HUB_DISABLE_SYMLINKS_WARNING'] = '1'
-import base64, io, json, os, time, urllib.request
+
+import base64, io, math, re, time
+from collections import Counter
 from pathlib import Path
 import torch, torch.nn as nn, torch.nn.functional as F
 from pypdf import PdfReader
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
-os.environ.setdefault("HF_HOME", r"J:\huggingface_cache")
-os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 MODEL_ID_DEFAULT = "tomg-group-umd/huginn-0125"
 MEMORIA_PATH_DEFAULT = Path(__file__).resolve().parent.parent / "artifacts" / "memoria_viva.pt"
+
+def detectar_perfil_hardware() -> dict:
+    if not torch.cuda.is_available():
+        return {"dispositivo": "cpu", "gpu": "CPU", "vram_gb": 0.0, "perfil": "cpu-universal", "batch_ingesta": 2, "steps_default": 12, "dtype_banco": torch.float32}
+    props = torch.cuda.get_device_properties(0)
+    vram_gb = round(props.total_memory / (1024 ** 3), 1)
+    if vram_gb <= 9.0:
+        perfil, batch, steps, dt_banco = "eficiente-8gb", 2, 12, torch.float16
+    elif vram_gb <= 18.0:
+        perfil, batch, steps, dt_banco = "equilibrado-16gb", 8, 16, torch.float16
+    elif vram_gb <= 26.0:
+        perfil, batch, steps, dt_banco = "alto-rendimiento-24gb", 16, 24, torch.float32
+    else:
+        perfil, batch, steps, dt_banco = "maximo-32gb+", 32, 32, torch.float32
+    return {"dispositivo": "cuda", "gpu": props.name, "vram_gb": vram_gb, "perfil": perfil, "batch_ingesta": batch, "steps_default": steps, "dtype_banco": dt_banco}
 
 def extraer_texto_archivo(nombre: str, contenido: bytes) -> str:
     if Path(nombre).suffix.lower() == ".pdf":
@@ -36,6 +51,18 @@ def trocear_texto(texto: str, max_chars: int = 440, solape: int = 60) -> list[st
         ini = max(ini + 1, fin - solape)
     return [x for x in out if x]
 
+def _puntuacion_lexica_exacta(consulta: str, docs: list[str]) -> torch.Tensor:
+    tok_fn = lambda s: re.findall(r"[a-zA-Z0-9_\-\.]{2,}", s.lower())
+    q_terms = set(tok_fn(consulta))
+    if not q_terms or not docs:
+        return torch.zeros(len(docs), dtype=torch.float32)
+    doc_tokens = [tok_fn(d) for d in docs]
+    n_docs = len(docs)
+    df = Counter(t for toks in doc_tokens for t in set(toks))
+    scores = [sum(math.log(1.0 + (n_docs - df[t] + 0.5) / (df[t] + 0.5)) * (1.0 + math.log(Counter(toks)[t])) for t in q_terms if t in Counter(toks)) for toks in doc_tokens]
+    t_scores = torch.tensor(scores, dtype=torch.float32)
+    max_v = float(t_scores.max().item())
+    return (t_scores / max_v) if max_v > 0 else t_scores
 class PuenteNeuralese(nn.Module):
     def __init__(self, dim_in: int = 10560, hidden_dim: int = 128):
         super().__init__()
@@ -44,12 +71,15 @@ class PuenteNeuralese(nn.Module):
         return self.net(z).squeeze(-1)
 
 class MotorNeuralese:
-    def __init__(self, model_id: str = MODEL_ID_DEFAULT, device: str = "cuda", auto_warmup: bool = True):
-        self.model_id, self.device = model_id, device
+    def __init__(self, model_id: str = MODEL_ID_DEFAULT, device: str | None = None, auto_warmup: bool = True):
+        self.perfil_hw = detectar_perfil_hardware()
+        self.model_id = model_id
+        self.device = device or self.perfil_hw["dispositivo"]
         self.tokenizer = AutoTokenizer.from_pretrained(model_id)
         if self.tokenizer.pad_token is None:
             self.tokenizer.pad_token = self.tokenizer.eos_token
-        self.model = AutoModelForCausalLM.from_pretrained(model_id, dtype=torch.bfloat16, device_map=device, trust_remote_code=True).eval()
+        dtype_carga = torch.bfloat16 if self.device == "cuda" else torch.float32
+        self.model = AutoModelForCausalLM.from_pretrained(model_id, dtype=dtype_carga, device_map=self.device, trust_remote_code=True).eval()
         if auto_warmup:
             self.warmup()
 
@@ -62,36 +92,58 @@ class MotorNeuralese:
             torch.cuda.synchronize()
 
     @torch.no_grad()
-    def pensar_latente(self, texto: str, num_steps: int = 16, solo_ultimo: bool = False) -> dict:
+    def pensar_latente(self, texto: str, num_steps: int | None = None, solo_ultimo: bool = False) -> dict:
+        steps = num_steps or self.perfil_hw["steps_default"]
         ids = self.tokenizer(texto, return_tensors="pt", truncation=True, max_length=2048).to(self.device)["input_ids"]
         if self.device == "cuda":
             torch.cuda.synchronize()
         t0 = time.perf_counter()
-        h = self.model(ids, num_steps=num_steps).latent_states.float()
+        h = self.model(ids, num_steps=steps).latent_states.float()
         vec = h[:, -1, :].squeeze(0) if solo_ultimo else torch.cat([h.mean(dim=1), h[:, -1, :]], dim=-1).squeeze(0)
         if self.device == "cuda":
             torch.cuda.synchronize()
-        return {"vector": vec, "latencia_ms": (time.perf_counter() - t0) * 1000.0, "bucles": num_steps, "tokens_generados": 0}
+        return {"vector": vec, "latencia_ms": (time.perf_counter() - t0) * 1000.0, "bucles": steps, "tokens_generados": 0}
 
     @torch.no_grad()
-    def pensar_enjambre_multihop(self, consulta: str, banco_norm: torch.Tensor, docs_texto: list[str] | None = None, top_k: int = 3, num_steps: int = 16) -> dict:
+    def pensar_lote_latente(self, textos: list[str], num_steps: int | None = None) -> torch.Tensor:
+        steps = num_steps or self.perfil_hw["steps_default"]
+        bs = self.perfil_hw.get("batch_ingesta", 4)
+        todos = []
+        for i in range(0, len(textos), bs):
+            sub = textos[i : i + bs]
+            batch = self.tokenizer(sub, return_tensors="pt", padding=True, truncation=True, max_length=1024).to(self.device)
+            h = self.model(batch["input_ids"], attention_mask=batch["attention_mask"], num_steps=steps).latent_states.float()
+            mask = batch["attention_mask"].unsqueeze(-1).float()
+            mean_v = (h * mask).sum(dim=1) / mask.sum(dim=1).clamp(min=1.0)
+            ult_idx = batch["attention_mask"].sum(dim=1) - 1
+            last_v = h[torch.arange(h.size(0), device=self.device), ult_idx]
+            todos.append(F.normalize(torch.cat([mean_v, last_v], dim=-1), dim=-1))
+        return torch.cat(todos, dim=0)
+
+    @torch.no_grad()
+    def pensar_enjambre_multihop(self, consulta: str, banco_norm: torch.Tensor, docs_texto: list[str] | None = None, top_k: int = 3, num_steps: int | None = None) -> dict:
+        steps = num_steps or self.perfil_hw["steps_default"]
         if self.device == "cuda":
             torch.cuda.synchronize()
         t0 = time.perf_counter()
-        pasos = max(6, num_steps // 2)
+        pasos = max(6, steps // 2)
         batch = self.tokenizer([consulta, f"Root cause and key evidence for: {consulta}"], return_tensors="pt", padding=True, truncation=True, max_length=512).to(self.device)
         h_b = self.model(batch["input_ids"], attention_mask=batch["attention_mask"], num_steps=pasos).latent_states.float()
         mask = batch["attention_mask"].unsqueeze(-1).float()
         mean_b = (h_b * mask).sum(dim=1) / mask.sum(dim=1).clamp(min=1.0)
-        q_persp = F.normalize(torch.cat([mean_b, h_b[:, -1, :]], dim=-1), dim=-1)
+        ult_idx = batch["attention_mask"].sum(dim=1) - 1
+        last_b = h_b[torch.arange(h_b.size(0), device=self.device), ult_idx]
+        q_persp = F.normalize(torch.cat([mean_b, last_b], dim=-1), dim=-1)
         sims_1 = q_persp @ banco_norm.T
-        sim_comb = torch.maximum(sims_1[0], sims_1[1])
+        sim_latente = torch.maximum(sims_1[0], sims_1[1])
+        sim_comb = (0.82 * sim_latente + 0.18 * _puntuacion_lexica_exacta(consulta, docs_texto).to(self.device)) if docs_texto else sim_latente
         idx1 = int(torch.argmax(sim_comb).item())
         conf = float(sim_comb[idx1].item())
 
         if docs_texto and idx1 < len(docs_texto) and top_k > 1:
             q2 = F.normalize(self.pensar_latente(f"{consulta} {docs_texto[idx1]}", num_steps=pasos)["vector"][:5280].unsqueeze(0), dim=-1)
-            sim2 = (q2 @ F.normalize(banco_norm[:, :5280], dim=-1).T).squeeze(0)
+            sim2_lat = (q2 @ F.normalize(banco_norm[:, :5280], dim=-1).T).squeeze(0)
+            sim2 = 0.82 * sim2_lat + 0.18 * _puntuacion_lexica_exacta(f"{consulta} {docs_texto[idx1]}", docs_texto).to(self.device)
             sim2[idx1] = -1.0
             idx2 = int(torch.argmax(sim2).item())
             top_indices = [idx1, idx2]
@@ -116,27 +168,18 @@ class MotorNeuralese:
 
     def guardar_memoria(self, docs: list[str], banco: torch.Tensor, ruta: Path = MEMORIA_PATH_DEFAULT) -> None:
         ruta.parent.mkdir(parents=True, exist_ok=True)
-        torch.save({"docs": docs, "banco": banco.detach().cpu()}, ruta)
+        torch.save({"docs": docs, "banco": banco.detach().cpu().to(self.perfil_hw.get("dtype_banco", torch.float16))}, ruta)
 
     def cargar_memoria(self, ruta: Path = MEMORIA_PATH_DEFAULT) -> tuple[list[str], torch.Tensor] | None:
         if not ruta.exists():
             return None
         d = torch.load(ruta, map_location=self.device, weights_only=True)
-        return d["docs"], d["banco"].to(self.device)
+        return d["docs"], d["banco"].to(self.device).float()
 
     @torch.no_grad()
     def sintetizar_respuesta(self, pregunta: str, fragmentos: list[str], num_steps: int = 12) -> tuple[str, str]:
         evidencia = "\n".join(f"- {f}" for f in fragmentos)
-        try:
-            payload = json.dumps({"messages": [{"role": "system", "content": "Responde claro y directo usando SOLO la evidencia dada."}, {"role": "user", "content": f"Evidencia:\n{evidencia}\n\nPregunta: {pregunta}"}], "max_tokens": 150, "temperature": 0.1}).encode("utf-8")
-            req = urllib.request.Request("http://127.0.0", data=payload, headers={"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=4.0) as resp:
-                txt = json.loads(resp.read().decode("utf-8"))["choices"][0]["message"]["content"].strip()
-                if txt:
-                    return txt, "turbo-local-8080"
-        except Exception:
-            pass
         ids = self.tokenizer(f"Evidence:\n{evidencia}\n\nQuestion: {pregunta}\nDirect concise answer:", return_tensors="pt", truncation=True, max_length=1024).to(self.device)["input_ids"]
         out = self.model.generate(input_ids=ids, max_new_tokens=64, do_sample=False, num_steps=num_steps, pad_token_id=self.tokenizer.eos_token_id)
         resp_txt = self.tokenizer.decode(out[0][ids.shape[1]:], skip_special_tokens=True).strip()
-        return resp_txt or " | ".join(fragmentos), "huginn-autonomo"
+        return resp_txt or " | ".join(fragmentos), "neuralese-core"

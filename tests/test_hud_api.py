@@ -30,7 +30,7 @@ def _fake_motor() -> MagicMock:
     """Motor falso: latencia fija, vectores deterministas y síntesis fija."""
     motor = MagicMock()
     motor.tokenizer = _FakeTokenizer()
-    motor.pensar_latente.side_effect = lambda texto, num_steps=16, solo_ultimo=False: {
+    motor.pensar_lote_latente.side_effect = lambda textos, num_steps=16: torch.nn.functional.normalize(torch.randn(len(textos), 10560), dim=-1); motor.pensar_latente.side_effect = lambda texto, num_steps=16, solo_ultimo=False: {
         "vector": torch.full((DIM,), float(len(texto))),
         "latencia_ms": 12.5,
         "bucles": num_steps,
