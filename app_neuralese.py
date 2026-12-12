@@ -1,5 +1,5 @@
 import os
-os.environ['HF_HOME'] = r'J:\huggingface_cache'
+os.environ.setdefault("HF_HOME", os.path.join(os.path.expanduser("~"), ".cache", "huggingface"))
 os.environ['HF_HUB_DISABLE_SYMLINKS_WARNING'] = '1'
 import asyncio, os, time
 from contextlib import asynccontextmanager
@@ -11,9 +11,14 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 import psutil
 from src.adapters.codigo import AdaptadorCodigo
+from src.neuralese_engine import MEMORIA_PATH_DEFAULT
+from src.sync_memoria import sincronizar_memoria_incremental
+from src.adapters.telemetria import AdaptadorTelemetria
+from src.adapters.vision import AdaptadorVision
+from src.calibrador_cartuchos import CalibradorCartuchos
 from src.neuralese_engine import MotorNeuralese, leer_vram_real_gpu, extraer_texto_archivo, trocear_texto
 
-os.environ.setdefault("HF_HOME", r"J:\huggingface_cache")
+os.environ.setdefault("HF_HOME", os.path.join(os.path.expanduser("~"), ".cache", "huggingface"))
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 
 _MOTOR: MotorNeuralese | None = None
@@ -39,13 +44,37 @@ def _generar_100_docs() -> List[str]:
     docs = [f"Log #{i:03d} [{cius[i % len(cius)]}]: Subsystem {subs[i % len(subs)]}-{i:02d} nominal {120 + (i * 7) % 400} req/s, p99 {14 + (i * 5) % 65}ms." for i in range(1, 93)]
     return docs + DOCS_DEMO
 
-@asynccontextmanager
+_CARTUCHOS_ACTIVOS: dict = {}
+
 async def lifespan(app: FastAPI):
-    global _MOTOR, _MEMORIA_DOCS, _BANCO_LATENTE
+    global _MOTOR, _MEMORIA_DOCS, _BANCO_LATENTE, _CARTUCHOS_ACTIVOS
     _MOTOR = await asyncio.to_thread(MotorNeuralese, auto_warmup=True)
-    guardado = _MOTOR.cargar_memoria()
-    if guardado is not None:
-        _MEMORIA_DOCS, _BANCO_LATENTE = guardado
+
+    # 1. Sincronizacion incremental automatica al despertar si existe memoria previa del repo
+    if MEMORIA_PATH_DEFAULT.exists():
+        def _wake_sync():
+            res = sincronizar_memoria_incremental(_MOTOR, Path(__file__).resolve().parent, MEMORIA_PATH_DEFAULT)
+            return res["docs"], res["banco"].to(_MOTOR.device).float(), res["stats"]
+        _MEMORIA_DOCS, _BANCO_LATENTE, wake_stats = await asyncio.to_thread(_wake_sync)
+        print(f"[ONP-Wake] Memoria viva sincronizada: {wake_stats}")
+    else:
+        guardado = _MOTOR.cargar_memoria()
+        if guardado is not None:
+            _MEMORIA_DOCS, _BANCO_LATENTE = guardado
+
+    # 2. Auto-carga de cartuchos certificados ONP-v1.0 si existen en artifacts/
+    artifacts_dir = Path(__file__).resolve().parent / "artifacts"
+    for mod, cls_proj in [("telemetria", AdaptadorTelemetria), ("vision", AdaptadorVision)]:
+        ruta_c = artifacts_dir / f"cartucho_{mod}_v1.pt"
+        if ruta_c.exists():
+            adap = cls_proj(_MOTOR)
+            meta = CalibradorCartuchos(_MOTOR, adap.proyector).cargar_cartucho(ruta_c)
+            _CARTUCHOS_ACTIVOS[mod] = {
+                "adaptador": adap,
+                "alineacion_coseno": meta.get("alineacion_coseno", 0.0),
+                "certificado_onp": meta.get("certificado_onp", False),
+            }
+            print(f"[ONP-Cartridge] Cargado '{mod}' | coseno={meta.get('alineacion_coseno')} | certificado={meta.get('certificado_onp')}")
     yield
 
 app = FastAPI(title="Open Neuralese Engine", lifespan=lifespan)
@@ -96,19 +125,24 @@ async def api_indexar_repo(req: RepoReq):
     async with _LOCK:
         def _idx():
             t0 = time.perf_counter()
-            rb = AdaptadorCodigo(_MOTOR)
-            res = rb.indexar_repositorio(ruta_p, num_steps=req.num_steps)
-            if not res["unidades"]:
-                return [], None, 0.0, 0.0
-            docs = [u["texto_latente"] for u in res["unidades"]]
+            res = sincronizar_memoria_incremental(_MOTOR, ruta_p, MEMORIA_PATH_DEFAULT, num_steps=req.num_steps)
+            docs = res["docs"]
             banco = res["banco"]
-            _MOTOR.guardar_memoria(docs, banco)
-            return docs, banco, (time.perf_counter() - t0) * 1000.0, (banco.nelement() * 4) / 1024.0
-        docs_f, banco_f, dt_ms, kb = await asyncio.to_thread(_idx)
+            if not docs:
+                return [], None, 0.0, 0.0, res["stats"]
+            banco_dev = banco.to(_MOTOR.device).float()
+            return docs, banco_dev, (time.perf_counter() - t0) * 1000.0, (banco_dev.nelement() * 4) / 1024.0, res["stats"]
+        docs_f, banco_f, dt_ms, kb, sync_stats = await asyncio.to_thread(_idx)
         if not docs_f:
             raise HTTPException(400, "No se encontraron archivos .py en esa carpeta.")
         _MEMORIA_DOCS, _BANCO_LATENTE = docs_f, banco_f
-    return {"ok": True, "total_docs": len(_MEMORIA_DOCS), "tiempo_ms": round(dt_ms, 1), "memoria_kb": round(kb, 1)}
+    return {
+        "ok": True,
+        "total_docs": len(_MEMORIA_DOCS),
+        "tiempo_ms": round(dt_ms, 1),
+        "memoria_kb": round(kb, 1),
+        "sync_stats": sync_stats,
+    }
 
 @app.get("/api/telemetria-sistema")
 async def api_telemetria_sistema():
