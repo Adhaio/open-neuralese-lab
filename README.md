@@ -1,14 +1,16 @@
-﻿# Open Neuralese Lab (`ONP-v1`)
+﻿# Open Neuralese Lab (`ONP-v1`) — `v0.1-alpha` (Research Preview)
 
-**Razonamiento recurrente en espacio latente puro y memoria vectorial persistente para hardware doméstico (8–16 GB VRAM), abierto para humanos e IAs.**
+**Arquitectura experimental de razonamiento recurrente en espacio latente puro, bus multimodal y memoria vectorial persistente para hardware doméstico (8–16 GB VRAM).**
+
+> **Estado del proyecto (`v0.1-alpha`):** Este repositorio es una arquitectura experimental y especificación abierta en desarrollo activo, no un producto final cerrado. Los resultados publicados corresponden a benchmarks controlados en hardware local y sirven como base de investigación reproducible.
 
 ## Por qué existe este proyecto
-El lenguaje humano es un protocolo de compresión diseñado para cuerdas vocales y oídos biológicos, no para redes neuronales. Obligar a una IA a razonar y comunicarse internamente mediante miles de tokens de texto penaliza al hardware doméstico, dispara la latencia y multiplica el consumo eléctrico y económico.
+El lenguaje humano es un protocolo de compresión diseñado para cuerdas vocales y oídos biológicos, no para redes neuronales. Obligar a una IA a razonar y comunicarse internamente mediante miles de tokens de texto penaliza al hardware doméstico, dispara la latencia y multiplica el consumo eléctrico.
 
-**Open Neuralese Lab** demuestra sobre una arquitectura recurrente nativa (`Huginn-0125`, 3.5B) y un protocolo extensible a modelos modernos que:
+**Open Neuralese Lab** no adapta un ecosistema previo: construye desde cero una arquitectura integrada compuesta por **Núcleo Elástico (`bfloat16` / GPU / RAM)**, **Bus Multimodal (`0 tokens`)**, **Cartuchos Portables (`ONP-v1`)** y **Agente MCP con Modo Mapa Dormido (`0 VRAM`)**, demostrando sobre `Huginn-0125` (3.5B) que:
 1. El razonamiento profundo puede ocurrir en **bucles silenciosos dentro del espacio vectorial** sin emitir tokens intermedios.
-2. Los documentos (`.pdf`, `.txt`, `.md`, `.csv`, `.log`) y repositorios de código se digieren una sola vez en **memoria latente persistente** (`~4 MB` por cada 100 documentos) con **sincronización incremental por `mtime`**, rompiendo el techo de ventana de contexto clásica (`4.096` tokens) y logrando **hasta 32x de aceleración y >99 % de ahorro de tokens**.
-3. Cualquier otro agente de IA puede intercambiar pensamientos comprimidos mediante cartuchos autodescriptivos **`ONP-v1`** o consultar el repositorio en **Modo Mapa Dormido (0 VRAM)** vía MCP sin pasar por texto humano.
+2. Los documentos (`.pdf`, `.txt`, `.md`, `.csv`, `.log`) y repositorios de código se digieren en **memoria latente persistente** con **sincronización incremental por `mtime`**, rompiendo el techo de ventana de contexto clásica (`4.096` tokens) y logrando **hasta 32x de aceleración en prefill y >99 % de ahorro de tokens**.
+3. Cualquier otro agente de IA puede intercambiar pensamientos comprimidos mediante cartuchos autodescriptivos **`ONP-v1`** o consultar el repositorio en **Modo Mapa Dormido (0 VRAM)** vía MCP.
 
 ## Resultados Reales Medidos (RTX 5070 Ti 16 GB, `bfloat16`)
 * **Test Anti-Atajos (deducción lógica de 3 saltos desordenados, 0 tokens generados):**
@@ -18,16 +20,20 @@ El lenguaje humano es un protocolo de compresión diseñado para cuerdas vocales
 * **Escala a 100 Documentos (`4.800` tokens):**
   * Modo clásico (prompt en texto): colapsa al superar `4.096` tokens (`RuntimeError`).
   * Modo Neuralese Multi-Hop: **`86.8 ms`**, **`14` tokens (`-99.6 %`)**, **`32.3x` más rápido** que el tope clásico.
+* **Calibración Profunda de Cartuchos (`ONP-v1.0`, validación *out-of-sample*):**
+  * Cartucho Telemetría (`cartucho_telemetria_v1.pt`): **`0.8417`** alineación coseno (`0.8791` train).
+  * Cartucho Visión (`cartucho_vision_v1.pt`): **`0.9865`** alineación coseno (`0.9896` train).
 
-## Base Científica y Arquitectura (`ONP-v1`)
-El estándar **Open Neuralese Protocol (`ONP-v1`)** sintetiza cuatro pilares clave de la investigación actual y los unifica en un bus multimodal práctico para hardware local:
+## Posicionamiento Técnico y Referencias Aisladas
+No existe un ecosistema previo que unifique transporte latente portable, bus multimodal y puente MCP offline. Para diseñar los componentes de **`ONP-v1`** nos apoyamos en piezas aisladas de la literatura como referencia conceptual y las integramos en un protocolo propio:
 
-* **Meta / COCONUT (*Chain of Continuous Thought*):** Valida conceptualmente el razonamiento en espacio latente continuo frente al cuello de botella de los tokens discretos. `ONP-v1` lo lleva a producción desacoplando la memoria latente mediante cartuchos portables inyectables vía `inputs_embeds`.
-* **CLIP / SigLIP:** Adopta el paradigma de alineación contrastiva multimodal hacia un espacio vectorial compartido, extendiéndolo a **visión, telemetría de hardware en tiempo real y estructuras de código**.
-* **AKBASCORE:** Inspira los núcleos de estado latente persistente entre sesiones, evolucionando hacia cartuchos autodescriptivos con **sincronización incremental por `mtime`** y lectura en **Modo Mapa Dormido (0 VRAM)**.
-* **CodeRAG:** Aporta los principios algorítmicos de recuperación sobre grafos sintácticos AST (clases, funciones y dependencias multi-hop), proyectados directamente a tensores latentes sin consumir ventana de contexto.
+* **Meta / COCONUT (*Chain of Continuous Thought*):** Referencia conceptual para el razonamiento en espacio latente continuo frente al cuello de botella de los tokens discretos.
+* **CLIP / SigLIP:** Paradigma estándar de alineación contrastiva multimodal, extendido aquí hacia **telemetría de hardware en tiempo real y estructuras AST de código**.
+* **AKBASCORE:** Referencia para núcleos de estado latente persistente entre sesiones, evolucionado hacia cartuchos autodescriptivos con **sincronización incremental por `mtime`**.
+* **CodeRAG:** Principios algorítmicos de recuperación sobre grafos sintácticos AST, proyectados directamente a tensores latentes sin consumir ventana de contexto.
+* **Inyección por capas intermedias (literatura sobre `Qwen 2.5-7B`):** Referencia técnica para la evolución futura hacia inyección profunda (`CUT3` / capa $H_3$) en `ONP-v2`, mientras `ONP-v1` estandariza la portabilidad universal en Capa 0 (`inputs_embeds`).
 
-Consulta la especificación técnica completa del estándar y el formato de cartuchos en [docs/ONP_SPEC.md](docs/ONP_SPEC.md).
+Consulta la especificación completa del estándar en [docs/ONP_SPEC.md](docs/ONP_SPEC.md) y los próximos hitos de validación en [ROADMAP.md](ROADMAP.md).
 
 ## Inicio Rápido
 ```bash
