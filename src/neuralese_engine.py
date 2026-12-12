@@ -1,18 +1,16 @@
 import os
-os.environ['HF_HOME'] = r'J:\huggingface_cache'
-os.environ['HF_HUB_DISABLE_SYMLINKS_WARNING'] = '1'
+os.environ.setdefault("HF_HOME", r"J:\huggingface_cache")
+os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 
-import base64, io, math, re, time
+import base64, inspect, io, math, re, subprocess, time
 from collections import Counter
 from pathlib import Path
 import torch, torch.nn as nn, torch.nn.functional as F
 from pypdf import PdfReader
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
-MODEL_ID_DEFAULT = "tomg-group-umd/huginn-0125"
+MODEL_ID_DEFAULT = os.environ.get("NEURALESE_MODEL_ID", "Qwen/Qwen3-8B")
 MEMORIA_PATH_DEFAULT = Path(__file__).resolve().parent.parent / "artifacts" / "memoria_viva.pt"
-
-import subprocess
 
 def leer_vram_real_gpu() -> tuple[float, float] | None:
     """Detecta (usada_gb, total_gb) en NVIDIA (nvidia-smi) y AMD ROCm / CUDA (mem_get_info)."""
@@ -32,8 +30,9 @@ def leer_vram_real_gpu() -> tuple[float, float] | None:
     except Exception:
         pass
     return None
+
 def detectar_perfil_hardware() -> dict:
-    """Detecta VRAM libre real y salta automáticamente a RAM (CPU) si la GPU está ocupada por otro modelo."""
+    """Detecta VRAM libre real y salta automaticamente a RAM (CPU) si la GPU esta ocupada por otro modelo."""
     forzado = os.environ.get("NEURALESE_DEVICE", "").strip().lower()
     if forzado == "cpu" or not torch.cuda.is_available():
         return {"dispositivo": "cpu", "gpu": "CPU (Modo Co-Procesador en RAM)", "vram_gb": 0.0, "vram_libre_gb": 0.0, "perfil": "ram-coprocessor", "batch_ingesta": 4, "steps_default": 6, "dtype_banco": torch.float16}
@@ -86,6 +85,7 @@ def _puntuacion_lexica_exacta(consulta: str, docs: list[str]) -> torch.Tensor:
     t_scores = torch.tensor(scores, dtype=torch.float32)
     max_v = float(t_scores.max().item())
     return (t_scores / max_v) if max_v > 0 else t_scores
+
 class PuenteNeuralese(nn.Module):
     def __init__(self, dim_in: int = 10560, hidden_dim: int = 128):
         super().__init__()
@@ -94,18 +94,68 @@ class PuenteNeuralese(nn.Module):
         return self.net(z).squeeze(-1)
 
 class MotorNeuralese:
-    def __init__(self, model_id: str = MODEL_ID_DEFAULT, device: str | None = None, auto_warmup: bool = True):
+    def __init__(
+        self,
+        model_id: str = MODEL_ID_DEFAULT,
+        device: str | None = None,
+        auto_warmup: bool = True,
+        cuantizacion: str | None = None,
+    ):
         self.perfil_hw = detectar_perfil_hardware()
         self.model_id = model_id
         self.device = device or self.perfil_hw["dispositivo"]
-        self.tokenizer = AutoTokenizer.from_pretrained(model_id)
+        self.cuantizacion = (cuantizacion or os.environ.get("NEURALESE_QUANTIZATION", "none")).strip().lower()
+        self.tokenizer = AutoTokenizer.from_pretrained(model_id, trust_remote_code=True)
         if self.tokenizer.pad_token is None:
             self.tokenizer.pad_token = self.tokenizer.eos_token
-        dtype_carga = torch.bfloat16
-        self.model = AutoModelForCausalLM.from_pretrained(model_id, dtype=dtype_carga, device_map=self.device, trust_remote_code=True).eval()
-        if self.device == 'cpu': torch.set_num_threads(max(1, (os.cpu_count() or 4) // 2))
+
+        kwargs_carga: dict = {"device_map": self.device, "trust_remote_code": True, "use_kernels": False}
+        if self.device == "cuda" and self.cuantizacion in ("4bit", "8bit"):
+            from transformers import BitsAndBytesConfig
+            if self.cuantizacion == "4bit":
+                kwargs_carga["quantization_config"] = BitsAndBytesConfig(
+                    load_in_4bit=True,
+                    bnb_4bit_compute_dtype=torch.bfloat16,
+                    bnb_4bit_quant_type="nf4",
+                    bnb_4bit_use_double_quant=True,
+                )
+            else:
+                kwargs_carga["quantization_config"] = BitsAndBytesConfig(load_in_8bit=True)
+        else:
+            kwargs_carga["dtype"] = torch.bfloat16
+
+        self.model = AutoModelForCausalLM.from_pretrained(model_id, **kwargs_carga).eval()
+        if self.device == "cpu":
+            torch.set_num_threads(max(1, (os.cpu_count() or 4) // 2))
         if auto_warmup:
             self.warmup()
+    @torch.no_grad()
+    def _extraer_estados_latentes(
+        self,
+        input_ids: torch.Tensor,
+        attention_mask: torch.Tensor | None = None,
+        num_steps: int | None = None,
+    ) -> torch.Tensor:
+        """Extrae activaciones ocultas de forma agnostica (Transformers modernos y modelos recurrentes)."""
+        sig = inspect.signature(self.model.forward).parameters
+        kwargs: dict = {}
+        if attention_mask is not None and ("attention_mask" in sig or "kwargs" in sig):
+            kwargs["attention_mask"] = attention_mask
+        if "num_steps" in sig and num_steps is not None:
+            kwargs["num_steps"] = num_steps
+        if "output_hidden_states" in sig or "kwargs" in sig:
+            kwargs["output_hidden_states"] = True
+
+        out = self.model(input_ids, **kwargs)
+        if hasattr(out, "latent_states") and out.latent_states is not None:
+            return out.latent_states.float()
+        if hasattr(out, "hidden_states") and out.hidden_states:
+            idx_capa = max(1, int(len(out.hidden_states) * 0.70))
+            idx_capa = min(idx_capa, len(out.hidden_states) - 1)
+            return out.hidden_states[idx_capa].float()
+        if hasattr(out, "last_hidden_state") and out.last_hidden_state is not None:
+            return out.last_hidden_state.float()
+        raise ValueError("El modelo no devolvio ni hidden_states ni latent_states.")
 
     @torch.no_grad()
     def warmup(self) -> None:
@@ -122,7 +172,7 @@ class MotorNeuralese:
         if self.device == "cuda":
             torch.cuda.synchronize()
         t0 = time.perf_counter()
-        h = self.model(ids, num_steps=steps).latent_states.float()
+        h = self._extraer_estados_latentes(ids, num_steps=steps)
         vec = h[:, -1, :].squeeze(0) if solo_ultimo else torch.cat([h.mean(dim=1), h[:, -1, :]], dim=-1).squeeze(0)
         if self.device == "cuda":
             torch.cuda.synchronize()
@@ -136,7 +186,7 @@ class MotorNeuralese:
         for i in range(0, len(textos), bs):
             sub = textos[i : i + bs]
             batch = self.tokenizer(sub, return_tensors="pt", padding=True, truncation=True, max_length=1024).to(self.device)
-            h = self.model(batch["input_ids"], attention_mask=batch["attention_mask"], num_steps=steps).latent_states.float()
+            h = self._extraer_estados_latentes(batch["input_ids"], attention_mask=batch["attention_mask"], num_steps=steps)
             mask = batch["attention_mask"].unsqueeze(-1).float()
             mean_v = (h * mask).sum(dim=1) / mask.sum(dim=1).clamp(min=1.0)
             ult_idx = batch["attention_mask"].sum(dim=1) - 1
@@ -152,7 +202,7 @@ class MotorNeuralese:
         t0 = time.perf_counter()
         pasos = max(6, steps // 2)
         batch = self.tokenizer([consulta, f"Root cause and key evidence for: {consulta}"], return_tensors="pt", padding=True, truncation=True, max_length=512).to(self.device)
-        h_b = self.model(batch["input_ids"], attention_mask=batch["attention_mask"], num_steps=pasos).latent_states.float()
+        h_b = self._extraer_estados_latentes(batch["input_ids"], attention_mask=batch["attention_mask"], num_steps=pasos)
         mask = batch["attention_mask"].unsqueeze(-1).float()
         mean_b = (h_b * mask).sum(dim=1) / mask.sum(dim=1).clamp(min=1.0)
         ult_idx = batch["attention_mask"].sum(dim=1) - 1
@@ -165,8 +215,9 @@ class MotorNeuralese:
         conf = float(sim_comb[idx1].item())
 
         if docs_texto and idx1 < len(docs_texto) and top_k > 1:
-            q2 = F.normalize(self.pensar_latente(f"{consulta} {docs_texto[idx1]}", num_steps=pasos)["vector"][:5280].unsqueeze(0), dim=-1)
-            sim2_lat = (q2 @ F.normalize(banco_norm[:, :5280], dim=-1).T).squeeze(0)
+            dim_mitad = banco_norm.shape[1] // 2
+            q2 = F.normalize(self.pensar_latente(f"{consulta} {docs_texto[idx1]}", num_steps=pasos)["vector"][:dim_mitad].unsqueeze(0), dim=-1)
+            sim2_lat = (q2 @ F.normalize(banco_norm[:, :dim_mitad], dim=-1).T).squeeze(0)
             sim2 = 0.82 * sim2_lat + 0.18 * _puntuacion_lexica_exacta(f"{consulta} {docs_texto[idx1]}", docs_texto).to(self.device)
             sim2[idx1] = -1.0
             idx2 = int(torch.argmax(sim2).item())
@@ -204,6 +255,9 @@ class MotorNeuralese:
     def sintetizar_respuesta(self, pregunta: str, fragmentos: list[str], num_steps: int = 12) -> tuple[str, str]:
         evidencia = "\n".join(f"- {f}" for f in fragmentos)
         ids = self.tokenizer(f"Evidence:\n{evidencia}\n\nQuestion: {pregunta}\nDirect concise answer:", return_tensors="pt", truncation=True, max_length=1024).to(self.device)["input_ids"]
-        out = self.model.generate(input_ids=ids, max_new_tokens=64, do_sample=False, num_steps=num_steps, pad_token_id=self.tokenizer.eos_token_id)
+        gen_kwargs: dict = {"input_ids": ids, "max_new_tokens": 64, "do_sample": False, "pad_token_id": self.tokenizer.eos_token_id}
+        if "num_steps" in inspect.signature(self.model.generate).parameters:
+            gen_kwargs["num_steps"] = num_steps
+        out = self.model.generate(**gen_kwargs)
         resp_txt = self.tokenizer.decode(out[0][ids.shape[1]:], skip_special_tokens=True).strip()
         return resp_txt or " | ".join(fragmentos), "neuralese-core"

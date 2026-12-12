@@ -1,8 +1,8 @@
 from dataclasses import dataclass, asdict
+from pathlib import Path
 from typing import Any
 import torch
 import torch.nn as nn
-
 
 @dataclass
 class PerfilCapasONP:
@@ -20,6 +20,21 @@ class PerfilCapasONP:
     def to_manifest(self) -> dict[str, Any]:
         return asdict(self)
 
+    @classmethod
+    def from_manifest(cls, data: dict[str, Any]) -> "PerfilCapasONP":
+        rms_raw = data.get("rms_por_capa", {})
+        rms_int = {int(k): float(v) for k, v in rms_raw.items()}
+        return cls(
+            arquitectura=str(data["arquitectura"]),
+            total_capas=int(data["total_capas"]),
+            hidden_size=int(data["hidden_size"]),
+            capa_inicio=int(data["capa_inicio"]),
+            capa_corte=int(data["capa_corte"]),
+            inicio_ratio=float(data.get("inicio_ratio", 0.12)),
+            corte_ratio=float(data.get("corte_ratio", 0.70)),
+            rms_por_capa=rms_int,
+            escala_inyeccion_recomendada=float(data.get("escala_inyeccion_recomendada", 0.15)),
+        )
 
 class LayerProbe:
     """
@@ -30,7 +45,6 @@ class LayerProbe:
 
     @staticmethod
     def localizar_bloques_transformer(modelo: nn.Module) -> tuple[str, nn.ModuleList]:
-        """Localiza la ModuleList principal de capas del Transformer en cualquier arquitectura HF/PyTorch."""
         rutas_candidatas = [
             ("model.layers", lambda m: m.model.layers),
             ("transformer.h", lambda m: m.transformer.h),
@@ -81,16 +95,13 @@ class LayerProbe:
         corte_ratio: float = 0.70,
         presion_relativa: float = 0.15,
     ) -> PerfilCapasONP:
-        """
-        Ejecuta una pasada limpia con forward hooks para medir la norma RMS real del residual stream
-        y calcular los indices de capa por profundidad relativa (sin hardcodear L3).
-        """
         modelo.eval()
         ruta_bloques, bloques = cls.localizar_bloques_transformer(modelo)
         total_capas = len(bloques)
         hidden_size = cls.inferir_hidden_size(modelo)
 
-        capa_inicio = max(0, min(total_capas - 1, round(total_capas * inicio_ratio)))
+        min_inicio = 1 if (inicio_ratio > 0.0 and total_capas >= 2) else 0
+        capa_inicio = max(min_inicio, min(total_capas - 1, round(total_capas * inicio_ratio)))
         capa_corte = max(capa_inicio + 1, min(total_capas, round(total_capas * corte_ratio)))
 
         rms_medido: dict[int, float] = {}
@@ -130,14 +141,9 @@ class LayerProbe:
 
     @staticmethod
     def normalizar_vector_a_capa(vector: torch.Tensor, perfil: PerfilCapasONP) -> torch.Tensor:
-        """
-        Reescala un vector latente para que su norma RMS coincida exactamente con la presion
-        geometrica segura de la capa_inicio descubierta para ese modelo.
-        """
         v = vector.float()
         rms_actual = torch.sqrt((v ** 2).mean(dim=-1, keepdim=True)).clamp_min(1e-8)
         return (v / rms_actual) * perfil.escala_inyeccion_recomendada
-
 
 class InyectorLatenteONP:
     """
@@ -153,6 +159,7 @@ class InyectorLatenteONP:
         vector_latente: torch.Tensor,
         presion_relativa: float = 0.15,
         decaimiento_ventana: float = 0.0,
+        max_pasadas_por_capa: int | None = None,
     ) -> None:
         if vector_latente.shape[-1] != perfil.hidden_size:
             raise ValueError(
@@ -166,6 +173,7 @@ class InyectorLatenteONP:
         self.perfil = perfil
         self.presion_relativa = float(presion_relativa)
         self.decaimiento_ventana = float(decaimiento_ventana)
+        self.max_pasadas_por_capa = max_pasadas_por_capa
 
         v = vector_latente.detach().float()
         if v.ndim == 1:
@@ -175,7 +183,33 @@ class InyectorLatenteONP:
 
         self._hooks: list[torch.utils.hooks.RemovableHandle] = []
         self.capas_inyectadas: list[int] = []
+        self.conteo_inyecciones: dict[int, int] = {}
         self.activo: bool = False
+
+    @classmethod
+    def desde_cartucho(
+        cls,
+        modelo: nn.Module,
+        ruta_cartucho: str | Path,
+        vector_latente: torch.Tensor,
+        presion_relativa: float = 0.15,
+        decaimiento_ventana: float = 0.0,
+        max_pasadas_por_capa: int | None = None,
+    ) -> "InyectorLatenteONP":
+        data = torch.load(ruta_cartucho, map_location="cpu", weights_only=True)
+        manifest = data.get("manifest", {})
+        perfil_dict = manifest.get("perfil_capas")
+        if not perfil_dict:
+            raise ValueError("El cartucho no contiene 'manifest.perfil_capas' (requiere protocolo ONP-v2.0).")
+        perfil = PerfilCapasONP.from_manifest(perfil_dict)
+        return cls(
+            modelo=modelo,
+            perfil=perfil,
+            vector_latente=vector_latente,
+            presion_relativa=presion_relativa,
+            decaimiento_ventana=decaimiento_ventana,
+            max_pasadas_por_capa=max_pasadas_por_capa,
+        )
 
     def _calcular_delta_capa(self, idx_capa: int, tensor_ref: torch.Tensor) -> torch.Tensor:
         rms_capa = self.perfil.rms_por_capa.get(idx_capa)
@@ -202,14 +236,20 @@ class InyectorLatenteONP:
         def _hook(_modulo: nn.Module, _entrada: Any, salida: Any) -> Any:
             if not self.activo:
                 return salida
+            if self.max_pasadas_por_capa is not None:
+                usadas = self.conteo_inyecciones.get(idx_capa, 0)
+                if usadas >= self.max_pasadas_por_capa:
+                    return salida
 
             if isinstance(salida, tuple):
                 if len(salida) == 0 or not isinstance(salida[0], torch.Tensor):
                     return salida
+                self.conteo_inyecciones[idx_capa] = self.conteo_inyecciones.get(idx_capa, 0) + 1
                 h_mod = salida[0] + self._calcular_delta_capa(idx_capa, salida[0])
                 return (h_mod, *salida[1:])
 
             if isinstance(salida, torch.Tensor):
+                self.conteo_inyecciones[idx_capa] = self.conteo_inyecciones.get(idx_capa, 0) + 1
                 return salida + self._calcular_delta_capa(idx_capa, salida)
 
             return salida
@@ -225,6 +265,7 @@ class InyectorLatenteONP:
 
         self.desactivar()
         self.capas_inyectadas = list(range(inicio, fin))
+        self.conteo_inyecciones = {idx: 0 for idx in self.capas_inyectadas}
         for idx in self.capas_inyectadas:
             handle = bloques[idx].register_forward_hook(self._crear_hook(idx))
             self._hooks.append(handle)
@@ -245,4 +286,3 @@ class InyectorLatenteONP:
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> None:
         self.desactivar()
-
