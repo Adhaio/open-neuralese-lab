@@ -3,6 +3,7 @@ from typing import Any
 import torch
 import torch.nn as nn
 
+
 @dataclass
 class PerfilCapasONP:
     """Perfil de inyeccion adaptativa por profundidad relativa para un modelo Transformer."""
@@ -18,6 +19,7 @@ class PerfilCapasONP:
 
     def to_manifest(self) -> dict[str, Any]:
         return asdict(self)
+
 
 class LayerProbe:
     """
@@ -45,7 +47,6 @@ class LayerProbe:
             except AttributeError:
                 continue
 
-        # Busqueda generica: la ModuleList mas larga dentro del modelo
         mejor_nombre = ""
         mejor_lista: nn.ModuleList | None = None
         for nombre, modulo in modelo.named_modules():
@@ -136,3 +137,112 @@ class LayerProbe:
         v = vector.float()
         rms_actual = torch.sqrt((v ** 2).mean(dim=-1, keepdim=True)).clamp_min(1e-8)
         return (v / rms_actual) * perfil.escala_inyeccion_recomendada
+
+
+class InyectorLatenteONP:
+    """
+    Inyector adaptativo por forward hooks (ONP-v2).
+    Inyecta un vector latente en la ventana [perfil.capa_inicio, perfil.capa_corte)
+    calibrando la presion por la norma RMS real de cada capa y limpiando hooks al salir.
+    """
+
+    def __init__(
+        self,
+        modelo: nn.Module,
+        perfil: PerfilCapasONP,
+        vector_latente: torch.Tensor,
+        presion_relativa: float = 0.15,
+        decaimiento_ventana: float = 0.0,
+    ) -> None:
+        if vector_latente.shape[-1] != perfil.hidden_size:
+            raise ValueError(
+                f"Dimension incompatible con hidden_size={perfil.hidden_size}: "
+                f"recibido vector con ultima dimension {vector_latente.shape[-1]}."
+            )
+        if not (0.0 <= decaimiento_ventana < 1.0):
+            raise ValueError("decaimiento_ventana debe estar en el rango [0.0, 1.0).")
+
+        self.modelo = modelo
+        self.perfil = perfil
+        self.presion_relativa = float(presion_relativa)
+        self.decaimiento_ventana = float(decaimiento_ventana)
+
+        v = vector_latente.detach().float()
+        if v.ndim == 1:
+            v = v.unsqueeze(0)
+        rms_v = torch.sqrt((v ** 2).mean(dim=-1, keepdim=True)).clamp_min(1e-8)
+        self._direccion_unitaria_rms = v / rms_v
+
+        self._hooks: list[torch.utils.hooks.RemovableHandle] = []
+        self.capas_inyectadas: list[int] = []
+        self.activo: bool = False
+
+    def _calcular_delta_capa(self, idx_capa: int, tensor_ref: torch.Tensor) -> torch.Tensor:
+        rms_capa = self.perfil.rms_por_capa.get(idx_capa)
+        if rms_capa is None:
+            rms_capa = float(torch.sqrt((tensor_ref.detach().float() ** 2).mean()).item())
+
+        span = max(1, self.perfil.capa_corte - self.perfil.capa_inicio)
+        posicion_rel = max(0, idx_capa - self.perfil.capa_inicio) / span
+        factor_decaimiento = max(0.0, 1.0 - self.decaimiento_ventana * posicion_rel)
+        escala_capa = rms_capa * self.presion_relativa * factor_decaimiento
+
+        dir_local = self._direccion_unitaria_rms.to(device=tensor_ref.device, dtype=torch.float32)
+        if dir_local.shape[0] == 1 and tensor_ref.shape[0] > 1:
+            dir_local = dir_local.expand(tensor_ref.shape[0], -1)
+        elif dir_local.shape[0] != tensor_ref.shape[0]:
+            dir_local = dir_local[:1].expand(tensor_ref.shape[0], -1)
+
+        delta = dir_local * escala_capa
+        if tensor_ref.ndim == 3:
+            delta = delta.unsqueeze(1).expand(-1, tensor_ref.shape[1], -1)
+        return delta.to(dtype=tensor_ref.dtype)
+
+    def _crear_hook(self, idx_capa: int):
+        def _hook(_modulo: nn.Module, _entrada: Any, salida: Any) -> Any:
+            if not self.activo:
+                return salida
+
+            if isinstance(salida, tuple):
+                if len(salida) == 0 or not isinstance(salida[0], torch.Tensor):
+                    return salida
+                h_mod = salida[0] + self._calcular_delta_capa(idx_capa, salida[0])
+                return (h_mod, *salida[1:])
+
+            if isinstance(salida, torch.Tensor):
+                return salida + self._calcular_delta_capa(idx_capa, salida)
+
+            return salida
+
+        return _hook
+
+    def activar(self) -> "InyectorLatenteONP":
+        if self.activo:
+            return self
+        _, bloques = LayerProbe.localizar_bloques_transformer(self.modelo)
+        inicio = max(0, self.perfil.capa_inicio)
+        fin = min(len(bloques), self.perfil.capa_corte)
+
+        self.desactivar()
+        self.capas_inyectadas = list(range(inicio, fin))
+        for idx in self.capas_inyectadas:
+            handle = bloques[idx].register_forward_hook(self._crear_hook(idx))
+            self._hooks.append(handle)
+        self.activo = True
+        return self
+
+    def desactivar(self) -> None:
+        for h in self._hooks:
+            try:
+                h.remove()
+            except Exception:
+                pass
+        self._hooks.clear()
+        self.activo = False
+
+    def __enter__(self) -> "InyectorLatenteONP":
+        return self.activar()
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+        self.desactivar()
+

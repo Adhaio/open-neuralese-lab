@@ -13,13 +13,13 @@ def _post(ruta: str, datos: dict) -> dict:
     with urllib.request.urlopen(req, timeout=3.0) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
-def _buscar_en_mapa_dormido(pregunta: str, top_k: int = 3) -> str:
+def _buscar_en_mapa_dormido(pregunta: str, top_k: int = 3, memoria_path: Path = MEMORIA_PATH_DEFAULT, raiz_repo: Path = Path(".")) -> str:
     """Lee memoria_viva.pt en disco (0 VRAM, 0 CPU) + escaneo AST fresco si el servidor esta apagado."""
     docs = []
-    if MEMORIA_PATH_DEFAULT.exists():
-        data = torch.load(MEMORIA_PATH_DEFAULT, map_location="cpu", weights_only=True)
+    if memoria_path.exists():
+        data = torch.load(memoria_path, map_location="cpu", weights_only=True)
         docs = data.get("docs", [])
-    locales = [u["texto_latente"] for u in AdaptadorCodigo.extraer_unidades_ast(Path("."))]
+    locales = [u["texto_latente"] for u in AdaptadorCodigo.extraer_unidades_ast(raiz_repo)]
     pool = list(dict.fromkeys(locales + docs))
     if not pool:
         return "Mapa dormido vacio. Arranca Neuralese o indexa el repositorio."
@@ -34,11 +34,7 @@ TOOLS = [
     {"name": "neuralese_inspeccionar_cartucho", "description": "Audita metadatos, peso en KB y certificacion ONP-v1.0 (>=0.75) de un cartucho .pt con 0 MB VRAM.", "inputSchema": {"type": "object", "properties": {"ruta_cartucho": {"type": "string"}}, "required": ["ruta_cartucho"]}},
 ]
 
-for linea in sys.stdin:
-    linea = linea.strip()
-    if not linea:
-        continue
-    msg = json.loads(linea)
+def procesar_mensaje_mcp(msg: dict, memoria_path: Path = MEMORIA_PATH_DEFAULT) -> dict | None:
     mid, metodo = msg.get("id"), msg.get("method", "")
     if metodo == "initialize":
         res = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "neuralese-mcp", "version": "1.2.0"}}
@@ -57,7 +53,7 @@ for linea in sys.stdin:
                 out = _post("/api/indexar-repo", {"ruta": args["ruta"]})
                 texto = f"Indexadas {out['total_docs']} unidades en {out['tiempo_ms']} ms ({out['memoria_kb']} KB)."
             except Exception:
-                sync = sincronizar_memoria_incremental(CodificadorZeroVRAM(), args["ruta"], MEMORIA_PATH_DEFAULT)
+                sync = sincronizar_memoria_incremental(CodificadorZeroVRAM(), args["ruta"], memoria_path)
                 texto = f"[Modo Zero-VRAM · 0 MB GPU] Sincronizadas {len(sync['docs'])} unidades ({sync['stats']})."
         else:
             try:
@@ -65,11 +61,23 @@ for linea in sys.stdin:
                 hallazgos = "\n".join(f"- #{h['indice']}: {h['texto']}" for h in out["neuralese"]["hallazgos"])
                 texto = f"Latencia: {out['neuralese']['ms']} ms | Ahorro tokens: {out['ahorro_tokens_pct']}%\n{hallazgos}"
             except Exception:
-                texto = _buscar_en_mapa_dormido(args.get("pregunta", ""), top_k=args.get("top_k", 3))
+                texto = _buscar_en_mapa_dormido(args.get("pregunta", ""), top_k=args.get("top_k", 3), memoria_path=memoria_path)
         res = {"content": [{"type": "text", "text": texto}]}
     else:
         if mid is None:
-            continue
+            return None
         res = {}
-    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": res}) + "\n")
-    sys.stdout.flush()
+    return {"jsonrpc": "2.0", "id": mid, "result": res}
+
+def main() -> None:
+    for linea in sys.stdin:
+        linea = linea.strip()
+        if not linea:
+            continue
+        respuesta = procesar_mensaje_mcp(json.loads(linea))
+        if respuesta is not None:
+            sys.stdout.write(json.dumps(respuesta) + "\n")
+            sys.stdout.flush()
+
+if __name__ == "__main__":
+    main()

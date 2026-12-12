@@ -1,15 +1,19 @@
 ﻿from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
 class CalibradorCartuchos:
-    """Alinea proyectores ligeros (Vision, Telemetria, Audio) con el espacio de entrada nativo (Capa 0) de Huginn."""
+    """
+    Alinea proyectores ligeros (Vision, Telemetria, Audio) con el espacio latente nativo
+    de Huginn (ONP-v1/v2) o directamente contra Qwen 4 35B via ONPBridge (0 MB VRAM).
+    """
 
-    def __init__(self, motor, proyector: nn.Module):
+    def __init__(self, motor: Any | None, proyector: nn.Module, device: str | None = None):
         self.motor = motor
-        self.device = motor.device
+        self.device = device or (getattr(motor, "device", None) if motor is not None else "cpu")
         self.proyector = proyector.to(self.device)
         self.ultima_metrica: dict = {}
 
@@ -19,6 +23,9 @@ class CalibradorCartuchos:
         Extrae K embeddings secuenciales nativos de Capa 0 ([N, K, 5280]) dividiendo
         la secuencia de tokens del texto objetivo en K bloques contiguos + su norma L2 media.
         """
+        if self.motor is None:
+            raise ValueError("Se requiere un motor PyTorch para extraer objetivos de Capa 0; usa entrenar_cartucho_qwen4 para calibracion remota.")
+
         modelo = getattr(self.motor, "model", None)
         tokenizer = getattr(self.motor, "tokenizer", None)
         if isinstance(modelo, nn.Module) and tokenizer is not None and hasattr(modelo, "get_input_embeddings"):
@@ -32,13 +39,12 @@ class CalibradorCartuchos:
                 if num_latents == 1:
                     vecs.append(e.mean(dim=0))
                 else:
-                    # Dividimos la secuencia de tokens en K bloques contiguos para preservar estructura secuencial
                     indices = torch.linspace(0, e.size(0), steps=num_latents + 1).long()
                     slots = []
                     for k in range(num_latents):
                         ini, fin = int(indices[k].item()), max(int(indices[k].item()) + 1, int(indices[k + 1].item()))
                         slots.append(e[ini:fin].mean(dim=0))
-                    vecs.append(torch.stack(slots, dim=0))  # [K, 5280]
+                    vecs.append(torch.stack(slots, dim=0))
             objetivos = torch.stack(vecs, dim=0)
             escala_nativa = sum(normas) / max(1, len(normas))
             return F.normalize(objetivos, dim=-1), escala_nativa
@@ -48,10 +54,11 @@ class CalibradorCartuchos:
             objetivos = objetivos.unsqueeze(1).expand(-1, num_latents, -1)
         return F.normalize(objetivos, dim=-1), 1.0
 
-    def entrenar_cartucho(
+    def _optimizar_proyector(
         self,
         entradas_sensor: torch.Tensor,
-        textos_objetivo: list[str],
+        objetivos: torch.Tensor,
+        escala_nativa: float,
         epochs: int = 240,
         lr: float = 2e-3,
         temperatura: float = 0.07,
@@ -60,9 +67,8 @@ class CalibradorCartuchos:
     ) -> dict:
         self.proyector.train()
         num_latents = getattr(self.proyector, "num_latents", 1)
-        objetivos, escala_nativa = self._extraer_objetivos_capa0(textos_objetivo, num_latents=num_latents)
-
         x = entradas_sensor.to(self.device).float()
+        objetivos = objetivos.to(self.device).float()
         n_total = x.size(0)
 
         usar_val = val_ratio > 0.0 and n_total >= 10
@@ -83,7 +89,7 @@ class CalibradorCartuchos:
         loss_final = 0.0
         for _ in range(epochs):
             opt.zero_grad()
-            raw = self.proyector(x_train)  # [N, 5280] o [N, K, 5280]
+            raw = self.proyector(x_train)
             pred = F.normalize(raw, dim=-1)
 
             pred_flat = F.normalize(pred.reshape(x_train.size(0), -1), dim=-1)
@@ -107,24 +113,99 @@ class CalibradorCartuchos:
             sim_train = (pred_tr * obj_train).sum(dim=-1).mean().item()
             sim_val = (pred_va * obj_val).sum(dim=-1).mean().item()
 
+        dim_objetivo = int(objetivos.shape[-1])
         self.ultima_metrica = {
             "loss_final": round(loss_final, 5),
             "alineacion_coseno": round(float(sim_val), 4),
             "alineacion_train": round(float(sim_train), 4),
             "alineacion_val": round(float(sim_val), 4),
             "num_latents": num_latents,
+            "dim_objetivo": dim_objetivo,
             "escala_nativa_l2": round(float(escala_nativa), 4),
             "muestras": n_total,
             "certificado_onp": bool(sim_val >= 0.75),
         }
         return self.ultima_metrica
 
-    def exportar_cartucho(self, ruta: str | Path, modalidad: str) -> Path:
+    def entrenar_cartucho(
+        self,
+        entradas_sensor: torch.Tensor,
+        textos_objetivo: list[str],
+        epochs: int = 240,
+        lr: float = 2e-3,
+        temperatura: float = 0.07,
+        peso_coseno: float = 2.5,
+        val_ratio: float = 0.0,
+    ) -> dict:
+        num_latents = getattr(self.proyector, "num_latents", 1)
+        objetivos, escala_nativa = self._extraer_objetivos_capa0(textos_objetivo, num_latents=num_latents)
+        return self._optimizar_proyector(
+            entradas_sensor=entradas_sensor,
+            objetivos=objetivos,
+            escala_nativa=escala_nativa,
+            epochs=epochs,
+            lr=lr,
+            temperatura=temperatura,
+            peso_coseno=peso_coseno,
+            val_ratio=val_ratio,
+        )
+
+    def entrenar_cartucho_qwen4(
+        self,
+        bridge: Any,
+        entradas_sensor: torch.Tensor,
+        textos_objetivo: list[str],
+        epochs: int = 240,
+        lr: float = 2e-3,
+        temperatura: float = 0.07,
+        peso_coseno: float = 2.5,
+        val_ratio: float = 0.20,
+    ) -> dict:
+        """
+        Calibra un cartucho ONP-v2 directamente contra el espacio latente nativo de
+        Qwen 4 35B (PolyStrata :8080) usando 0 MB de VRAM en PyTorch.
+        """
+        if not bridge.polystrata_disponible():
+            raise ConnectionError("PolyStrata (:8080) no esta disponible para extraer embeddings de Qwen 4 35B.")
+
+        cache_embs: dict[str, torch.Tensor] = {}
+        for txt in dict.fromkeys(textos_objetivo):
+            emb = bridge.obtener_embedding_qwen4(txt)
+            if emb is None:
+                raise ConnectionError(
+                    "PolyStrata (:8080) respondio pero /v1/embeddings no devolvio vectores (activa --embeddings en llama-server)."
+                )
+            cache_embs[txt] = emb.float()
+
+        objetivos = torch.stack([cache_embs[t] for t in textos_objetivo], dim=0)
+        num_latents = getattr(self.proyector, "num_latents", 1)
+        if num_latents > 1:
+            objetivos = objetivos.unsqueeze(1).expand(-1, num_latents, -1)
+
+        return self._optimizar_proyector(
+            entradas_sensor=entradas_sensor,
+            objetivos=F.normalize(objetivos, dim=-1),
+            escala_nativa=1.0,
+            epochs=epochs,
+            lr=lr,
+            temperatura=temperatura,
+            peso_coseno=peso_coseno,
+            val_ratio=val_ratio,
+        )
+
+    def exportar_cartucho(
+        self,
+        ruta: str | Path,
+        modalidad: str,
+        protocol_version: str = "ONP-v1.0",
+        modelo_destino: str = "huginn-3.5b",
+    ) -> Path:
         p = Path(ruta)
         p.parent.mkdir(parents=True, exist_ok=True)
+        dim_obj = int(self.ultima_metrica.get("dim_objetivo", 5280))
         torch.save({
-            "protocol_version": "ONP-v1.0",
-            "protocolo": "ONP-Cartridge-v1",
+            "protocol_version": protocol_version,
+            "protocolo": "ONP-Cartridge-v2" if protocol_version.startswith("ONP-v2") else "ONP-Cartridge-v1",
             "modalidad": modalidad,
             "created_at": datetime.now(timezone.utc).isoformat(),
             "alineacion_coseno": self.ultima_metrica.get("alineacion_coseno", 0.0),
@@ -132,8 +213,9 @@ class CalibradorCartuchos:
             "escala_nativa_l2": self.ultima_metrica.get("escala_nativa_l2", 1.0),
             "certificado_onp": self.ultima_metrica.get("certificado_onp", False),
             "manifest": {
-                "preferred_families": ["huginn-3.5b", "qwen4-35b", "qwen3"],
-                "dim_huginn": 5280,
+                "preferred_families": [modelo_destino, "huginn-3.5b", "qwen4-35b"],
+                "dim_latente": dim_obj,
+                "dim_huginn": dim_obj,
                 "num_latents": self.ultima_metrica.get("num_latents", 4),
                 "dtype": "float16",
             },
