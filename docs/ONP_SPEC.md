@@ -26,3 +26,11 @@ Antes de inyectar en `inputs_embeds` (Capa 0), el motor verifica automáticament
 ## 3. Métricas Oficiales y Límites del Protocolo
 - **Reducción de contexto:** ~98% - 99% frente a serialización JSON/AST equivalente.
 - **Aceleración:** Medida sobre **Time-To-First-Token (TTFT / Prefill)** en contextos > 2.048 tokens.
+
+## 4. Fundamentos Científicos y Estado del Arte
+El protocolo **ONP-v1** sintetiza, adapta y extiende cuatro líneas clave de investigación en IA para llevar el intercambio de estado latente a entornos locales de producción:
+
+1. **Razonamiento Latente Continuo (Meta / COCONUT):** Valida conceptualmente el procesamiento en espacio continuo frente al cuello de botella de los tokens discretos. `ONP-v1` lleva este principio a producción desacoplando la memoria latente del entrenamiento del modelo base mediante cartuchos portables inyectables vía `inputs_embeds`.
+2. **Alineación Multimodal Contrastiva (CLIP / SigLIP):** Adopta el estándar de proyección hacia un espacio latente compartido mediante alineación coseno/contrastiva, extendiéndolo más allá de imagen-texto hacia **telemetría de hardware en tiempo real** y **estructuras de código** como un bus multimodal unificado.
+3. **Núcleos de Estado Latente Persistente (AKBASCORE):** Inspira la persistencia de memoria entre sesiones, evolucionando hacia cartuchos `.pt` autodescriptivos con **sincronización incremental por `mtime`** y lectura en **Modo Mapa Dormido (0 VRAM)**.
+4. **Recuperación Estructural sobre Grafos de Código (CodeRAG):** Aporta los principios algorítmicos para descomponer repositorios en unidades sintácticas AST (clases, funciones y grafos de llamadas) y resolver dependencias multi-hop. `ONP-v1` sustituye la inyección textual de fragmentos por **tensores latentes pre-indexados (`memoria_viva.pt`)**, logrando navegación estructural en tiempo real con **0 tokens** de ventana de contexto.
