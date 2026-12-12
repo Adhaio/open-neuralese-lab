@@ -134,11 +134,11 @@ class ONPBridge:
         body = json.dumps({
             "model": "qwen4-35b",
             "messages": [
-                {"role": "system", "content": "Eres un ingeniero experto operando sobre el protocolo Open Neuralese (ONP). Responde de forma directa usando el contexto comprimido del cartucho."},
+                {"role": "system", "content": "Eres un ingeniero experto operando sobre el protocolo Open Neuralese (ONP). Responde de forma directa y concisa usando el contexto comprimido del cartucho."},
                 {"role": "user", "content": f"{resumen_cartucho}\n\nConsulta: {pregunta}"},
             ],
             "temperature": 0.1,
-            "max_tokens": 256,
+            "max_tokens": 1024,
         }).encode("utf-8")
 
         req = urllib.request.Request(
@@ -149,7 +149,8 @@ class ONPBridge:
         )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             out = json.loads(resp.read().decode("utf-8"))
-            respuesta = out["choices"][0]["message"]["content"].strip()
+            msg = out["choices"][0]["message"]
+            respuesta = (msg.get("content") or msg.get("reasoning_content") or "").strip()
 
         return {
             "ok": True,
@@ -158,3 +159,25 @@ class ONPBridge:
             "contexto_comprimido": resumen_cartucho,
             "respuesta": respuesta,
         }
+
+import hashlib
+
+class CodificadorZeroVRAM:
+    """
+    Codificador ligero determinista en CPU (0 MB VRAM, <50ms) para sincronizar cartuchos
+    ONP-v1.0 sin necesidad de cargar un modelo base (Huginn) en memoria.
+    """
+
+    def __init__(self, dim: int = 256):
+        self.dim = dim
+        self.perfil_hw = {"dtype_banco": torch.bfloat16}
+
+    def pensar_lote_latente(self, textos: list[str], num_steps: int | None = None) -> torch.Tensor:
+        filas = []
+        for t in textos:
+            vals = [
+                int.from_bytes(hashlib.sha256(f"{t}:{i}".encode("utf-8")).digest()[:4], "little") / 4294967295.0 - 0.5
+                for i in range(self.dim)
+            ]
+            filas.append(torch.tensor(vals, dtype=torch.float32))
+        return F.normalize(torch.stack(filas, dim=0), dim=-1).to(torch.bfloat16)
