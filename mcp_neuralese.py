@@ -3,6 +3,8 @@ from pathlib import Path
 import torch
 from src.adapters.codigo import AdaptadorCodigo
 from src.neuralese_engine import MEMORIA_PATH_DEFAULT, _puntuacion_lexica_exacta
+from src.sync_memoria import sincronizar_memoria_incremental
+from src.onp_bridge import ONPBridge, CodificadorZeroVRAM
 
 BASE_URL = "http://127.0.0.1:8010"
 
@@ -17,7 +19,6 @@ def _buscar_en_mapa_dormido(pregunta: str, top_k: int = 3) -> str:
     if MEMORIA_PATH_DEFAULT.exists():
         data = torch.load(MEMORIA_PATH_DEFAULT, map_location="cpu", weights_only=True)
         docs = data.get("docs", [])
-    # Tambien detecta cambios locales recientes en el directorio actual
     locales = [u["texto_latente"] for u in AdaptadorCodigo.extraer_unidades_ast(Path("."))]
     pool = list(dict.fromkeys(locales + docs))
     if not pool:
@@ -28,8 +29,9 @@ def _buscar_en_mapa_dormido(pregunta: str, top_k: int = 3) -> str:
     return f"[Modo Mapa Dormido · 0 MB VRAM · Escaneo incremental local]\n{hallazgos}"
 
 TOOLS = [
-    {"name": "neuralese_indexar_repo", "description": "Indexa un repositorio de codigo Python en memoria latente (0 tokens).", "inputSchema": {"type": "object", "properties": {"ruta": {"type": "string"}}, "required": ["ruta"]}},
+    {"name": "neuralese_indexar_repo", "description": "Indexa un repositorio de codigo Python en memoria latente (0 tokens, con fallback incremental Zero-VRAM si el servidor esta dormido).", "inputSchema": {"type": "object", "properties": {"ruta": {"type": "string"}}, "required": ["ruta"]}},
     {"name": "neuralese_buscar_codigo", "description": "Localiza archivos, funciones y lineas exactas (<200ms, ahorro >99% tokens) incluso con el servidor dormido.", "inputSchema": {"type": "object", "properties": {"pregunta": {"type": "string"}, "top_k": {"type": "integer", "default": 3}}, "required": ["pregunta"]}},
+    {"name": "neuralese_inspeccionar_cartucho", "description": "Audita metadatos, peso en KB y certificacion ONP-v1.0 (>=0.75) de un cartucho .pt con 0 MB VRAM.", "inputSchema": {"type": "object", "properties": {"ruta_cartucho": {"type": "string"}}, "required": ["ruta_cartucho"]}},
 ]
 
 for linea in sys.stdin:
@@ -39,21 +41,31 @@ for linea in sys.stdin:
     msg = json.loads(linea)
     mid, metodo = msg.get("id"), msg.get("method", "")
     if metodo == "initialize":
-        res = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "neuralese-mcp", "version": "1.1.0"}}
+        res = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "neuralese-mcp", "version": "1.2.0"}}
     elif metodo == "tools/list":
         res = {"tools": TOOLS}
     elif metodo == "tools/call":
         nombre, args = msg["params"]["name"], msg["params"].get("arguments", {})
-        try:
-            if nombre == "neuralese_indexar_repo":
+        if nombre == "neuralese_inspeccionar_cartucho":
+            try:
+                meta = ONPBridge.inspeccionar_cartucho(args["ruta_cartucho"])
+                texto = json.dumps(meta, ensure_ascii=False)
+            except Exception as e:
+                texto = f"Error inspeccionando cartucho: {e}"
+        elif nombre == "neuralese_indexar_repo":
+            try:
                 out = _post("/api/indexar-repo", {"ruta": args["ruta"]})
                 texto = f"Indexadas {out['total_docs']} unidades en {out['tiempo_ms']} ms ({out['memoria_kb']} KB)."
-            else:
+            except Exception:
+                sync = sincronizar_memoria_incremental(CodificadorZeroVRAM(), args["ruta"], MEMORIA_PATH_DEFAULT)
+                texto = f"[Modo Zero-VRAM · 0 MB GPU] Sincronizadas {len(sync['docs'])} unidades ({sync['stats']})."
+        else:
+            try:
                 out = _post("/api/comparar", {"pregunta": args["pregunta"], "top_k": args.get("top_k", 3), "sintetizar": False})
                 hallazgos = "\n".join(f"- #{h['indice']}: {h['texto']}" for h in out["neuralese"]["hallazgos"])
                 texto = f"Latencia: {out['neuralese']['ms']} ms | Ahorro tokens: {out['ahorro_tokens_pct']}%\n{hallazgos}"
-        except Exception:
-            texto = _buscar_en_mapa_dormido(args.get("pregunta", ""), top_k=args.get("top_k", 3))
+            except Exception:
+                texto = _buscar_en_mapa_dormido(args.get("pregunta", ""), top_k=args.get("top_k", 3))
         res = {"content": [{"type": "text", "text": texto}]}
     else:
         if mid is None:
