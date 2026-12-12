@@ -1,9 +1,9 @@
-ï»¿# GuÃ­a de Uso RÃ¡pido: Open Neuralese Engine (`127.0.0.1:8010`)
+# Guía de Uso Rápido: Open Neuralese Engine (`127.0.0.1:8010`)
 
-Si el servidor Neuralese estÃ¡ encendido en `http://127.0.0.1:8010`, cualquier agente (como Claude Code / Qwen4) puede usarlo para localizar cÃ³digo o documentos sin gastar tokens leyendo archivos enteros:
+Si el servidor Neuralese está encendido en `http://127.0.0.1:8010`, cualquier agente (como Claude Code / Qwen4) puede usarlo para localizar código o documentos sin gastar tokens leyendo archivos enteros:
 
-1. **Indexar una carpeta de cÃ³digo (1 sola vez):**
-   `POST http://127.0.0` con `{"ruta": "J:\\ruta\\del\\proyecto"}`
-2. **Preguntar dÃ³nde estÃ¡ algo en <150 ms:**
+1. **Indexar una carpeta de código (1 sola vez):**
+   `POST http://127.0.0` con `{"ruta": "/ruta/del/proyecto"}`
+2. **Preguntar dónde está algo en <150 ms:**
    `POST http://127.0.0` con `{"pregunta": "Where is X implemented?", "top_k": 3, "sintetizar": false}`
-   -> Devuelve `neuralese.hallazgos` con el archivo, la funciÃ³n y el nÃºmero de lÃ­nea exacto.
+   -> Devuelve `neuralese.hallazgos` con el archivo, la función y el número de línea exacto.

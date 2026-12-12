@@ -1,5 +1,5 @@
-Ôªøimport os
-os.environ["HF_HOME"] = r"J:\huggingface_cache"
+import os
+os.environ.setdefault("HF_HOME", os.path.join(os.path.expanduser("~"), ".cache", "huggingface"))
 os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
 
 import time
@@ -19,7 +19,7 @@ PROBLEMA_EN = (
 )
 
 def medir_convergencia_latente(model, input_ids, max_pasos=32):
-    """Ejecuta el Prelude + bucle recurrente paso a paso midiendo cu√°nto cambia el vector interno."""
+    """Ejecuta el Prelude + bucle recurrente paso a paso midiendo cu·nto cambia el vector interno."""
     with torch.no_grad():
         input_embeds = model.transformer.wte(input_ids)
         # Prelude: codifica tokens a espacio latente inicial
@@ -29,10 +29,10 @@ def medir_convergencia_latente(model, input_ids, max_pasos=32):
 
         estado_inicial = x.clone()
         h = torch.zeros_like(x)
-        print("Convergencia del vector latente (√∫ltimo token) por vuelta:")
+        print("Convergencia del vector latente (˙ltimo token) por vuelta:")
         for paso in range(1, max_pasos + 1):
             h_prev = h.clone()
-            # Entrada al n√∫cleo recurrente: concatenaci√≥n o mezcla seg√∫n arquitectura Raven
+            # Entrada al n˙cleo recurrente: concatenaciÛn o mezcla seg˙n arquitectura Raven
             inp = torch.cat([h, estado_inicial], dim=-1) if hasattr(model.transformer, "adapter") else (h + estado_inicial)
             if hasattr(model.transformer, "adapter"):
                 inp = model.transformer.adapter(inp)
@@ -62,7 +62,7 @@ def main():
     prompt = tokenizer.apply_chat_template(mensajes, tokenize=False, add_generation_prompt=True)
     inputs = tokenizer(prompt, return_tensors="pt").to("cuda")
 
-    print("\n--- FASE 1: RADIOGRAF√çA DEL PENSAMIENTO LATENTE ---")
+    print("\n--- FASE 1: RADIOGRAFÕA DEL PENSAMIENTO LATENTE ---")
     try:
         medir_convergencia_latente(model, inputs["input_ids"], max_pasos=32)
     except Exception as e:

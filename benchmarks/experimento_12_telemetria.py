@@ -1,5 +1,5 @@
-﻿import os
-os.environ['HF_HOME'] = r'J:\huggingface_cache'
+import os
+os.environ.setdefault("HF_HOME", os.path.join(os.path.expanduser("~"), ".cache", "huggingface"))
 os.environ['HF_HUB_DISABLE_SYMLINKS_WARNING'] = '1'
 
 import time
@@ -16,7 +16,7 @@ def generar_telemetria(n: int = 80, seed: int = 7):
         # 4 canales normalizados: [temp, voltaje, latencia_red, bus_pcie]
         base = torch.randn(16, 4, generator=gen) * 0.12
         if anomalia:
-            # Patrón físico de degradación: sube temperatura y latencia mientras cae voltaje
+            # Patr�n f�sico de degradaci�n: sube temperatura y latencia mientras cae voltaje
             rampa = torch.linspace(0.2, 1.5, 16)
             base[:, 0] += rampa
             base[:, 1] -= rampa * 0.8
@@ -37,13 +37,13 @@ def main():
     for idx in range(X_raw.size(0)):
         res = adaptador.codificar_senal(X_raw[idx], num_steps=12)
         vectores.append(res["vector"])
-        if idx >= 5:  # medimos en régimen estable tras el arranque
+        if idx >= 5:  # medimos en r�gimen estable tras el arranque
             tiempos_ms.append(res["latencia_ms"])
 
     Z = torch.stack(vectores)  # [80, 10560]
     Y_gpu = Y.to(motor.device)
 
-    # Entrenamos la cabeza de diagnóstico sobre los pensamientos latentes (60 train / 20 test)
+    # Entrenamos la cabeza de diagn�stico sobre los pensamientos latentes (60 train / 20 test)
     clf = nn.Linear(10560, 1).to(motor.device)
     opt = torch.optim.AdamW(clf.parameters(), lr=2e-3)
     loss_fn = nn.BCEWithLogitsLoss()
@@ -57,9 +57,9 @@ def main():
         acc = (preds == Y_gpu[60:]).float().mean().item() * 100.0
 
     ms_medio = sum(tiempos_ms) / len(tiempos_ms)
-    print(f"  -> Latencia media por ventana física (12 bucles, 0 tokens): {ms_medio:.2f} ms")
-    print(f"  -> Precisión detección de anomalías en señales nuevas:       {acc:.1f}%")
-    print(f"  -> Equivalente clásico si se escribiera en texto (~90 tokens): ~2.200 ms (~{2200/ms_medio:.0f}x más lento)")
+    print(f"  -> Latencia media por ventana f�sica (12 bucles, 0 tokens): {ms_medio:.2f} ms")
+    print(f"  -> Precisi�n detecci�n de anomal�as en se�ales nuevas:       {acc:.1f}%")
+    print(f"  -> Equivalente cl�sico si se escribiera en texto (~90 tokens): ~2.200 ms (~{2200/ms_medio:.0f}x m�s lento)")
 
 if __name__ == "__main__":
     main()

@@ -1,5 +1,5 @@
-锘縤mport os
-os.environ["HF_HOME"] = r"J:\huggingface_cache"
+import os
+os.environ.setdefault("HF_HOME", os.path.join(os.path.expanduser("~"), ".cache", "huggingface"))
 os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
 
 import random
@@ -11,7 +11,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 MODEL_ID = "tomg-group-umd/huginn-0125"
 
 def generar_dataset_deducible(n_muestras=240, seed=123):
-    """Genera problemas de deducci贸n l贸gica de 3 saltos 100% deterministas (modus ponens y modus tollens)."""
+    """Genera problemas de deducci髇 l骻ica de 3 saltos 100% deterministas (modus ponens y modus tollens)."""
     rng = random.Random(seed)
     nodos = ["Alpha", "Beta", "Gamma", "Delta", "Omega"]
     datos = []
@@ -65,7 +65,7 @@ def evaluar_profundidad(model, tokenizer, dataset, num_steps: int):
             ids = tokenizer(texto, return_tensors="pt").to("cuda")["input_ids"]
             out = model(ids, num_steps=num_steps)
             h = out.latent_states.float()
-            # Combinamos representaci贸n global (media) + 煤ltimo token
+            # Combinamos representaci髇 global (media) + 鷏timo token
             z = torch.cat([h.mean(dim=1), h[:, -1, :]], dim=-1).squeeze(0)
             vectores.append(z)
             etiquetas.append(y)
@@ -106,11 +106,11 @@ def main():
     model.eval()
 
     dataset = generar_dataset_deducible(n_muestras=240, seed=123)
-    print("Comparando razonamiento en Neuralese puro (0 tokens generados) seg煤n profundidad de bucles:\n")
+    print("Comparando razonamiento en Neuralese puro (0 tokens generados) seg鷑 profundidad de bucles:\n")
 
     for pasos in (2, 8, 24):
         acc, ms = evaluar_profundidad(model, tokenizer, dataset, num_steps=pasos)
-        print(f"  Bucles latentes: {pasos:02d} | Velocidad: {ms:5.1f} ms/problema | Precisi贸n deducci贸n 3 saltos: {acc:5.1f}%")
+        print(f"  Bucles latentes: {pasos:02d} | Velocidad: {ms:5.1f} ms/problema | Precisi髇 deducci髇 3 saltos: {acc:5.1f}%")
 
 if __name__ == "__main__":
     main()

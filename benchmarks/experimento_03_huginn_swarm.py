@@ -1,5 +1,5 @@
-ï»¿import os
-os.environ["HF_HOME"] = r"J:\huggingface_cache"
+import os
+os.environ.setdefault("HF_HOME", os.path.join(os.path.expanduser("~"), ".cache", "huggingface"))
 os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
 
 import time
@@ -28,7 +28,7 @@ def _extraer_tensor_latente(out) -> torch.Tensor:
             return val[:, -1, :].float()
         if isinstance(val, (list, tuple)) and len(val) > 0 and torch.is_tensor(val[-1]):
             return val[-1][:, -1, :].float()
-    # Fallback garantizado: distribuciÃ³n en espacio de salida (logits del Ãºltimo token)
+    # Fallback garantizado: distribución en espacio de salida (logits del último token)
     return out.logits[:, -1, :].float()
 
 def ejecutar_paso_huginn(model, tokenizer, sys_prompt: str, user_prompt: str, num_steps: int, max_tokens: int = 40):
@@ -86,7 +86,7 @@ def main():
 
     medir_convergencia_nativa(model, tokenizer, PROBLEMA_EN, max_steps=32)
 
-    print("\n--- MODO A: 1 CEREBRO ÃšNICO (32 bucles latentes) ---")
+    print("\n--- MODO A: 1 CEREBRO ÚNICO (32 bucles latentes) ---")
     resp_a, ms_a, tok_a = ejecutar_paso_huginn(
         model, tokenizer,
         "You are a formal logic solver. Reply in 4 short lines: A=..., B=..., C=..., LINK=...",
@@ -114,8 +114,8 @@ def main():
         prompt_critico,
         num_steps=16, max_tokens=40,
     )
-    print(f"Agente 1 (HipÃ³tesis, 16 bucles, {ms_1:.0f} ms, {tok_1} toks): {hipotesis}")
-    print(f"Agente 2 (CrÃ­tico,   16 bucles, {ms_2:.0f} ms, {tok_2} toks) -> Total: {ms_1 + ms_2:.0f} ms | {tok_1 + tok_2} toks\n{veredicto}")
+    print(f"Agente 1 (Hipótesis, 16 bucles, {ms_1:.0f} ms, {tok_1} toks): {hipotesis}")
+    print(f"Agente 2 (Crítico,   16 bucles, {ms_2:.0f} ms, {tok_2} toks) -> Total: {ms_1 + ms_2:.0f} ms | {tok_1 + tok_2} toks\n{veredicto}")
 
 if __name__ == "__main__":
     main()

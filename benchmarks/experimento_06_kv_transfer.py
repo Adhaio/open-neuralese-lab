@@ -1,5 +1,5 @@
-﻿import os
-os.environ["HF_HOME"] = r"J:\huggingface_cache"
+import os
+os.environ.setdefault("HF_HOME", os.path.join(os.path.expanduser("~"), ".cache", "huggingface"))
 os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
 
 import copy
@@ -56,7 +56,7 @@ def main():
         out_base = model(ids_base, num_steps=20, use_cache=True)
     torch.cuda.synchronize()
     ms_prefill = (time.perf_counter() - t0) * 1000
-    print(f"AGENTE 1 (Memoria KV Latente creada en 20 bucles): {ms_prefill:.0f} ms | Tokens en caché: {ids_base.shape[1]}\n")
+    print(f"AGENTE 1 (Memoria KV Latente creada en 20 bucles): {ms_prefill:.0f} ms | Tokens en cach�: {ids_base.shape[1]}\n")
 
     # 2. Agente 2: Responde usando la memoria KV transferida vs. lectura completa
     aciertos = 0

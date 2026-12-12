@@ -305,7 +305,7 @@ def test_indexar_repo_exito(client: TestClient, tmp_path: Path):
 
 
 def test_indexar_repo_ruta_inexistente_es_400(client: TestClient):
-    r = client.post("/api/indexar-repo", json={"ruta": r"J:\ruta\que\no\existe"})
+    r = client.post("/api/indexar-repo", json={"ruta": "/ruta/que/no/existe"})
     assert r.status_code == 400
     assert "Ruta inválida" in r.json()["detail"]
 

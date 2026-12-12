@@ -1,5 +1,5 @@
-ï»¿import os
-os.environ["HF_HOME"] = r"J:\huggingface_cache"
+import os
+os.environ.setdefault("HF_HOME", os.path.join(os.path.expanduser("~"), ".cache", "huggingface"))
 os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
 
 import time
@@ -56,10 +56,10 @@ def main():
     mb_ram = (banco.nelement() * 4) / (1024 ** 2)
     print(f"  -> 100 docs ({tokens_corpus} tokens) comprimidos en {dt_ingesta:.2f}s | Memoria en RAM: {mb_ram:.2f} MB\n")
 
-    # El modo clÃ¡sico solo admite hasta ~3.900 tokens (ventana mÃ¡xima 4.096); recortamos 20 logs para que no reviente
+    # El modo clásico solo admite hasta ~3.900 tokens (ventana máxima 4.096); recortamos 20 logs para que no reviente
     corpus_recortado_clasico = "\n".join(corpus[20:])
     toks_clasico_max = len(motor.tokenizer.encode(corpus_recortado_clasico))
-    print(f"[NOTA ARQUITECTÃ“NICA] El modo clÃ¡sico colapsÃ³ con 100 docs (4.825 > 4.096 tokens). Se mide en su lÃ­mite mÃ¡ximo ({toks_clasico_max} tokens) frente a Neuralese sobre los 100 docs completos ({tokens_corpus} tokens):\n")
+    print(f"[NOTA ARQUITECTÓNICA] El modo clásico colapsó con 100 docs (4.825 > 4.096 tokens). Se mide en su límite máximo ({toks_clasico_max} tokens) frente a Neuralese sobre los 100 docs completos ({tokens_corpus} tokens):\n")
 
     aciertos_totales = 0
     speedups = []
@@ -86,11 +86,11 @@ def main():
         speedups.append(sp)
 
         print(f"Pregunta: {pregunta}")
-        print(f"  - ClÃ¡sico (tope 80 docs):   {ms_clasico:6.1f} ms | {toks_c:4d} tokens")
-        print(f"  - Neuralese (100 docs MH):  {ms_neu:6.1f} ms | {toks_n:4d} tokens (-{ahorro:.1f}% tokens) | {sp:4.1f}x mÃ¡s rÃ¡pido | Cadena hallada: {hits}/2 {sorted(recuperados)}\n")
+        print(f"  - Clásico (tope 80 docs):   {ms_clasico:6.1f} ms | {toks_c:4d} tokens")
+        print(f"  - Neuralese (100 docs MH):  {ms_neu:6.1f} ms | {toks_n:4d} tokens (-{ahorro:.1f}% tokens) | {sp:4.1f}x más rápido | Cadena hallada: {hits}/2 {sorted(recuperados)}\n")
 
     print("=" * 84)
-    print(f"ESCALA 100 DOCS -> Cadena causal recuperada: {aciertos_totales}/8 eslabones | AceleraciÃ³n media: {sum(speedups)/len(speedups):.1f}x")
+    print(f"ESCALA 100 DOCS -> Cadena causal recuperada: {aciertos_totales}/8 eslabones | Aceleración media: {sum(speedups)/len(speedups):.1f}x")
 
 if __name__ == "__main__":
     main()

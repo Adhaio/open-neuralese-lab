@@ -1,5 +1,5 @@
-ï»¿import os
-os.environ["HF_HOME"] = r"J:\huggingface_cache"
+import os
+os.environ.setdefault("HF_HOME", os.path.join(os.path.expanduser("~"), ".cache", "huggingface"))
 os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
 
 import time
@@ -26,7 +26,7 @@ PREGUNTAS_AGENTE_2 = [
 ]
 
 def pensamiento_adaptativo(model, input_ids, max_steps=24, umbral_coseno=0.985):
-    """Avanza en espacio latente y corta automÃ¡ticamente cuando el pensamiento converge."""
+    """Avanza en espacio latente y corta automáticamente cuando el pensamiento converge."""
     prev = None
     pasos_usados = 0
     out = None
@@ -53,7 +53,7 @@ def main():
     )
     model.eval()
 
-    # --- AGENTE 1: DIGESTIÃ“N EN NEURALESE PURO (0 TOKENS GENERADOS) ---
+    # --- AGENTE 1: DIGESTIÓN EN NEURALESE PURO (0 TOKENS GENERADOS) ---
     prompt_a1 = tokenizer.apply_chat_template(
         [{"role": "system", "content": "Absorb and encode all logical constraints into latent memory."},
          {"role": "user", "content": CONTEXTO_AGENTE_1}],

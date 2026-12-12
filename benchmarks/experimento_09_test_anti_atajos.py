@@ -1,5 +1,5 @@
-ï»¿import os
-os.environ["HF_HOME"] = r"J:\huggingface_cache"
+import os
+os.environ.setdefault("HF_HOME", os.path.join(os.path.expanduser("~"), ".cache", "huggingface"))
 os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
 
 import random
@@ -11,7 +11,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 MODEL_ID = "tomg-group-umd/huginn-0125"
 
 def generar_dataset_anti_atajos(n_muestras=320, seed=999):
-    """Genera grafos lÃ³gicos desordenados con distractores donde ninguna palabra clave predice la respuesta."""
+    """Genera grafos lógicos desordenados con distractores donde ninguna palabra clave predice la respuesta."""
     rng = random.Random(seed)
     nodos = ["Alpha", "Beta", "Gamma", "Delta", "Omega", "Sigma", "Kappa"]
     datos = []
@@ -116,7 +116,7 @@ def main():
 
     for pasos in (2, 8, 16, 24):
         acc, ms = evaluar_profundidad(model, tokenizer, dataset, num_steps=pasos)
-        print(f"  Bucles latentes: {pasos:02d} | Velocidad: {ms:5.1f} ms/problema | PrecisiÃ³n real: {acc:5.1f}%")
+        print(f"  Bucles latentes: {pasos:02d} | Velocidad: {ms:5.1f} ms/problema | Precisión real: {acc:5.1f}%")
 
 if __name__ == "__main__":
     main()

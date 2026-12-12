@@ -1,5 +1,5 @@
-Ôªøimport os
-os.environ["HF_HOME"] = r"J:\huggingface_cache"
+import os
+os.environ.setdefault("HF_HOME", os.path.join(os.path.expanduser("~"), ".cache", "huggingface"))
 os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
 
 import time
@@ -46,7 +46,7 @@ def main():
     motor = MotorNeuralese()
 
     # =========================================================================
-    # FASE 1: INGESTA EN NEURALESE (Pre-digesti√≥n √∫nica a tensores latentes)
+    # FASE 1: INGESTA EN NEURALESE (Pre-digestiÛn ˙nica a tensores latentes)
     # =========================================================================
     print("\n[FASE 1] Digiriendo 24 documentos a Memoria Latente Neuralese (16 bucles, 0 tokens emitidos)...")
     t0 = time.perf_counter()
@@ -60,17 +60,17 @@ def main():
     banco_latente = F.normalize(torch.stack(memoria_tensores), dim=-1)  # [24, 10560]
     dt_ingesta = time.perf_counter() - t0
     kb_memoria = (banco_latente.nelement() * 4) / 1024
-    print(f"  -> 24 docs ({tokens_totales_corpus} tokens) comprimidos en {dt_ingesta:.2f}s | Tama√±o en RAM: {kb_memoria:.1f} KB\n")
+    print(f"  -> 24 docs ({tokens_totales_corpus} tokens) comprimidos en {dt_ingesta:.2f}s | TamaÒo en RAM: {kb_memoria:.1f} KB\n")
 
     # =========================================================================
-    # FASE 2: CONSULTA CL√ÅSICA (Leer todo el corpus en tokens) vs NEURALESE
+    # FASE 2: CONSULTA CL¡SICA (Leer todo el corpus en tokens) vs NEURALESE
     # =========================================================================
     corpus_completo = "\n".join(DOCUMENTOS_BASE)
 
     print("[FASE 2] Comparativa de velocidad y consumo de tokens por consulta:\n")
     aciertos_neuralese = 0
     for pregunta, idx_esperado in PREGUNTAS_TEST:
-        # A) M√©todo Cl√°sico: el modelo tiene que procesar todo el corpus en cada pregunta
+        # A) MÈtodo Cl·sico: el modelo tiene que procesar todo el corpus en cada pregunta
         prompt_clasico = f"Context:\n{corpus_completo}\n\nQuestion: {pregunta}\nShort answer:"
         torch.cuda.synchronize()
         tc0 = time.perf_counter()
@@ -79,7 +79,7 @@ def main():
         ms_clasico = (time.perf_counter() - tc0) * 1000
         toks_clasico = len(motor.tokenizer.encode(prompt_clasico))
 
-        # B) M√©todo Neuralese: 0 tokens de documentos le√≠dos, cruce directo en espacio vectorial
+        # B) MÈtodo Neuralese: 0 tokens de documentos leÌdos, cruce directo en espacio vectorial
         torch.cuda.synchronize()
         tn0 = time.perf_counter()
         q_lat = motor.pensar_latente(pregunta, num_steps=16)
@@ -96,8 +96,8 @@ def main():
         speedup = ms_clasico / max(ms_neuralese, 0.1)
 
         print(f"Pregunta: {pregunta}")
-        print(f"  - Cl√°sico (Tokens):   {ms_clasico:6.1f} ms | {toks_clasico:4d} tokens procesados")
-        print(f"  - Neuralese (Latent): {ms_neuralese:6.1f} ms | {toks_neuralese:4d} tokens (-{ahorro_tokens:.1f}% tokens) | {speedup:.1f}x m√°s r√°pido | Top-2 docs: {[i+1 for i in top2_idx]} [{'OK' if acierto else 'MISS'}]\n")
+        print(f"  - Cl·sico (Tokens):   {ms_clasico:6.1f} ms | {toks_clasico:4d} tokens procesados")
+        print(f"  - Neuralese (Latent): {ms_neuralese:6.1f} ms | {toks_neuralese:4d} tokens (-{ahorro_tokens:.1f}% tokens) | {speedup:.1f}x m·s r·pido | Top-2 docs: {[i+1 for i in top2_idx]} [{'OK' if acierto else 'MISS'}]\n")
 
     print("=" * 80)
     print(f"RESUMEN FINAL: {aciertos_neuralese}/{len(PREGUNTAS_TEST)} recuperaciones cruzadas exactas en espacio latente puro.")

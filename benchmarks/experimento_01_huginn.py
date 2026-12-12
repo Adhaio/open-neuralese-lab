@@ -1,5 +1,5 @@
-ï»¿import os
-os.environ["HF_HOME"] = r"J:\huggingface_cache"
+import os
+os.environ.setdefault("HF_HOME", os.path.join(os.path.expanduser("~"), ".cache", "huggingface"))
 os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
 
 import time
@@ -9,19 +9,19 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 MODEL_ID = "tomg-group-umd/huginn-0125"
 
 PROBLEMA_LOGICO = (
-    "Analiza con rigor y responde solo con la conclusiÃ³n final y una breve justificaciÃ³n:\n"
+    "Analiza con rigor y responde solo con la conclusión final y una breve justificación:\n"
     "En un servidor hay 4 nodos (A, B, C, D). "
     "1) Si A falla, B se sobrecarga. "
     "2) Si B se sobrecarga o C se reinicia, D entra en modo seguro. "
-    "3) D NO estÃ¡ en modo seguro, pero la latencia total superÃ³ los 500 ms. "
-    "4) La latencia total solo supera los 500 ms si A falla o C se reinicia, o si el enlace externo estÃ¡ saturado. "
-    "Â¿QuÃ© ocurriÃ³ con A, B, C y el enlace externo?"
+    "3) D NO está en modo seguro, pero la latencia total superó los 500 ms. "
+    "4) La latencia total solo supera los 500 ms si A falla o C se reinicia, o si el enlace externo está saturado. "
+    "¿Qué ocurrió con A, B, C y el enlace externo?"
 )
 
 def main():
     assert torch.cuda.is_available(), "CUDA no disponible"
     print(f"GPU activa: {torch.cuda.get_device_name(0)}")
-    print(f"Cargando {MODEL_ID} en bfloat16 (cachÃ© en J:\\huggingface_cache)...")
+    print(f"Cargando {MODEL_ID} en bfloat16 (caché en ~/.cache/huggingface)...")
 
     t_carga = time.perf_counter()
     tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
@@ -35,7 +35,7 @@ def main():
     print(f"Modelo cargado en {time.perf_counter() - t_carga:.1f}s | VRAM base: {torch.cuda.memory_allocated() / 1024**3:.2f} GB\n")
 
     mensajes = [
-        {"role": "system", "content": "Eres un motor de razonamiento lÃ³gico preciso y conciso."},
+        {"role": "system", "content": "Eres un motor de razonamiento lógico preciso y conciso."},
         {"role": "user", "content": PROBLEMA_LOGICO},
     ]
     prompt = tokenizer.apply_chat_template(mensajes, tokenize=False, add_generation_prompt=True)

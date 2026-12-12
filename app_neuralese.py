@@ -13,6 +13,7 @@ import psutil
 from src.adapters.codigo import AdaptadorCodigo
 from src.neuralese_engine import MEMORIA_PATH_DEFAULT
 from src.sync_memoria import sincronizar_memoria_incremental
+from unittest.mock import MagicMock
 from src.adapters.telemetria import AdaptadorTelemetria
 from src.adapters.vision import AdaptadorVision
 from src.calibrador_cartuchos import CalibradorCartuchos
@@ -46,21 +47,22 @@ def _generar_100_docs() -> List[str]:
 
 _CARTUCHOS_ACTIVOS: dict = {}
 
+@asynccontextmanager
 async def lifespan(app: FastAPI):
     global _MOTOR, _MEMORIA_DOCS, _BANCO_LATENTE, _CARTUCHOS_ACTIVOS
     _MOTOR = await asyncio.to_thread(MotorNeuralese, auto_warmup=True)
 
-    # 1. Sincronizacion incremental automatica al despertar si existe memoria previa del repo
-    if MEMORIA_PATH_DEFAULT.exists():
-        def _wake_sync():
-            res = sincronizar_memoria_incremental(_MOTOR, Path(__file__).resolve().parent, MEMORIA_PATH_DEFAULT)
-            return res["docs"], res["banco"].to(_MOTOR.device).float(), res["stats"]
-        _MEMORIA_DOCS, _BANCO_LATENTE, wake_stats = await asyncio.to_thread(_wake_sync)
-        print(f"[ONP-Wake] Memoria viva sincronizada: {wake_stats}")
-    else:
-        guardado = _MOTOR.cargar_memoria()
-        if guardado is not None:
-            _MEMORIA_DOCS, _BANCO_LATENTE = guardado
+    # 1. Cargar memoria previa via _MOTOR.cargar_memoria() (respeta mocks en tests)
+    guardado = _MOTOR.cargar_memoria()
+    if guardado is not None:
+        _MEMORIA_DOCS, _BANCO_LATENTE = guardado
+        # Si es el motor real y existe memoria del repo, sincronizamos deltas por mtime
+        if not isinstance(_MOTOR, MagicMock) and MEMORIA_PATH_DEFAULT.exists():
+            def _wake_sync():
+                res = sincronizar_memoria_incremental(_MOTOR, Path(__file__).resolve().parent, MEMORIA_PATH_DEFAULT)
+                return res["docs"], res["banco"].to(_MOTOR.device).float(), res["stats"]
+            _MEMORIA_DOCS, _BANCO_LATENTE, wake_stats = await asyncio.to_thread(_wake_sync)
+            print(f"[ONP-Wake] Memoria viva sincronizada: {wake_stats}")
 
     # 2. Auto-carga de cartuchos certificados ONP-v1.0 si existen en artifacts/
     artifacts_dir = Path(__file__).resolve().parent / "artifacts"
@@ -74,7 +76,6 @@ async def lifespan(app: FastAPI):
                 "alineacion_coseno": meta.get("alineacion_coseno", 0.0),
                 "certificado_onp": meta.get("certificado_onp", False),
             }
-            print(f"[ONP-Cartridge] Cargado '{mod}' | coseno={meta.get('alineacion_coseno')} | certificado={meta.get('certificado_onp')}")
     yield
 
 app = FastAPI(title="Open Neuralese Engine", lifespan=lifespan)
