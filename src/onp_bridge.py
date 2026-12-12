@@ -139,6 +139,7 @@ class ONPBridge:
             ],
             "temperature": 0.1,
             "max_tokens": 1024,
+            "reasoning_effort": "low",
         }).encode("utf-8")
 
         req = urllib.request.Request(

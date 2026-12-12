@@ -63,10 +63,11 @@ def _fake_motor() -> MagicMock:
 
 
 @pytest.fixture(autouse=True)
-def reset_globals():
-    """Aísla el estado global del módulo entre tests (banco latente y memoria)."""
+def reset_globals(tmp_path, monkeypatch):
+    """Aísla el estado global del módulo entre tests (banco latente y memoria en tmp_path)."""
     import app_neuralese as app_mod
 
+    monkeypatch.setattr(app_mod, "MEMORIA_PATH_DEFAULT", tmp_path / "memoria_viva_test.pt")
     app_mod._MOTOR = None
     app_mod._MEMORIA_DOCS = []
     app_mod._BANCO_LATENTE = None
