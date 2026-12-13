@@ -1,8 +1,10 @@
 import json
+from pathlib import Path
 import torch
 import torch.nn.functional as F
 
-from mcp_neuralese import procesar_mensaje_mcp
+from mcp_neuralese import procesar_mensaje_mcp, auditar_sustrato_salud
+from src.sustrato_v3_mcp import SUSTRATO_TEL_DEFAULT, SUSTRATO_VIS_DEFAULT
 from src.buffer_vivo import BufferEstadoVivo
 from src.filtro_estabilidad import FiltroOrtogonalOutliers
 from src.sustrato_v3_mcp import CodificadorSemillaONPv3, SustratoVivoONPv3, resumir_diagnostico_legible
@@ -107,6 +109,72 @@ def test_mcp_pensamiento_continuo_resuelve_in_domain_y_bloquea_ood(tmp_path):
     payload_ood = json.loads(call_ood["result"]["content"][0]["text"])
     assert payload_ood["estado"] == "ABSTENCION_SEGURA"
     assert payload_ood["accion_global"] == "FALLBACK_SEGURO_TEXTO"
+
+def test_mcp_auditar_salud_sustratos_reporta_metadatos_onp_v3(tmp_path):
+    ruta_pt = _crear_sustrato_prueba(tmp_path)
+
+    # La herramienta debe aparecer en tools/list
+    res_tools = procesar_mensaje_mcp({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    nombres_tools = [t["name"] for t in res_tools["result"]["tools"]]
+    assert "neuralese_auditar_salud_sustratos" in nombres_tools
+
+    # Llamada JSON-RPC con ruta explicita -> metadatos completos y 0 MB VRAM
+    call = procesar_mensaje_mcp({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {"name": "neuralese_auditar_salud_sustratos", "arguments": {"rutas": [str(ruta_pt)]}},
+    })
+    payload = json.loads(call["result"]["content"][0]["text"])
+    assert payload["protocolo"] == "ONP-v3.0"
+    assert payload["auditoria"] == "salud_sustratos"
+    assert payload["vram_mb"] == 0
+    assert len(payload["informes"]) == 1
+
+    informe = payload["informes"][0]
+    assert informe["estado"] == "SALUDABLE"
+    assert informe["ruta"] == str(ruta_pt)
+    assert informe["modalidad"] == "telemetria"
+    assert informe["dim_in"] == 8
+    assert informe["hidden_size"] == 32
+    assert informe["num_acciones"] == 2
+    assert informe["acciones"] == ["ACCION_NOMINAL", "ACCION_ALERTA"]
+    assert informe["umbrales_ood"] == {"sim_cuenca": 0.50, "energia_min": 0.30, "energia_max": 3.00}
+    assert informe["vram_mb"] == 0
+    assert payload["resumen"] == {str(ruta_pt): "SALUDABLE"}
+
+def test_auditar_sustrato_salud_ausente_y_protocolo_incompatible(tmp_path):
+    ausente = auditar_sustrato_salud(tmp_path / "no_existe_onp_v3.pt")
+    assert ausente["estado"] == "AUSENTE"
+    assert ausente["vram_mb"] == 0
+
+    ruta_mala = tmp_path / "sustrato_v2.pt"
+    torch.save({"protocol_version": "ONP-v2.0", "modalidad": "telemetria"}, ruta_mala)
+    incompatible = auditar_sustrato_salud(ruta_mala)
+    assert incompatible["estado"] == "INCOMPATIBLE"
+    assert incompatible["protocolo"] == "ONP-v2.0"
+
+    # Vía JSON-RPC: mix de rutas ausente + valida, determinista y sin GPU
+    ruta_ok = _crear_sustrato_prueba(tmp_path)
+    call = procesar_mensaje_mcp({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": {"name": "neuralese_auditar_salud_sustratos", "arguments": {"rutas": [str(tmp_path / "falta.pt"), str(ruta_ok)]}},
+    })
+    payload = json.loads(call["result"]["content"][0]["text"])
+    assert [i["estado"] for i in payload["informes"]] == ["AUSENTE", "SALUDABLE"]
+    assert payload["resumen"] == {str(tmp_path / "falta.pt"): "AUSENTE", str(ruta_ok): "SALUDABLE"}
+
+def test_mcp_auditar_salud_sustratos_por_defecto_cubre_ambas_modalidades():
+    # Sin argumento 'rutas' usa los dos sustratos ONP-v3 por defecto (telemetria y vision)
+    call = procesar_mensaje_mcp({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "neuralese_auditar_salud_sustratos", "arguments": {}}})
+    payload = json.loads(call["result"]["content"][0]["text"])
+    assert len(payload["informes"]) == 2
+    estados = {i["estado"] for i in payload["informes"]}
+    assert estados <= {"SALUDABLE", "AUSENTE", "INCOMPATIBLE"}
+    rutas = [Path(i["ruta"]) for i in payload["informes"]]
+    assert SUSTRATO_TEL_DEFAULT in rutas and SUSTRATO_VIS_DEFAULT in rutas
 
 def test_mcp_bloquea_sensor_clavado_y_disonancia_interna(tmp_path):
     ruta_pt = _crear_sustrato_prueba(tmp_path)

@@ -38,6 +38,37 @@ def _resolver_ruta_sustrato(modalidad: str, ruta_sustrato: str | None = None) ->
         return Path(ruta_sustrato)
     return SUSTRATO_VIS_DEFAULT if modalidad.lower().startswith("vis") else SUSTRATO_TEL_DEFAULT
 
+def auditar_sustrato_salud(ruta: str | Path) -> dict:
+    """Audita metadatos de un sustrato ONP-v3 (.pt) sin construir modulos ni tocar GPU (0 MB VRAM).
+
+    Lee solo el payload de metadatos con torch.load(map_location='cpu', weights_only=True)
+    y devuelve modalidad, dim_in, hidden_size, numero de acciones y umbrales OOD.
+    """
+    p = Path(ruta)
+    if not p.exists():
+        return {"ruta": str(p), "estado": "AUSENTE", "vram_mb": 0}
+    data = torch.load(p, map_location="cpu", weights_only=True)
+    protocolo = str(data.get("protocol_version", "DESCONOCIDO"))
+    if protocolo != "ONP-v3.0":
+        return {"ruta": str(p), "estado": "INCOMPATIBLE", "protocolo": protocolo, "vram_mb": 0}
+    acciones = [str(a) for a in data.get("acciones", [])]
+    return {
+        "ruta": str(p),
+        "estado": "SALUDABLE",
+        "protocolo": protocolo,
+        "modalidad": str(data.get("modalidad", "desconocida")),
+        "dim_in": int(data.get("dim_in", 0)),
+        "hidden_size": int(data.get("hidden_size", 0)),
+        "num_acciones": len(acciones),
+        "acciones": acciones,
+        "umbrales_ood": {
+            "sim_cuenca": float(data.get("umbral_sim_cuenca", 0.45)),
+            "energia_min": float(data.get("umbral_energia_min", 0.25)),
+            "energia_max": float(data.get("umbral_energia_max", 3.0)),
+        },
+        "vram_mb": 0,
+    }
+
 TOOLS = [
     {"name": "neuralese_indexar_repo", "description": "Indexa un repositorio de codigo Python en memoria latente (0 tokens, con fallback incremental Zero-VRAM si el servidor esta dormido).", "inputSchema": {"type": "object", "properties": {"ruta": {"type": "string"}}, "required": ["ruta"]}},
     {"name": "neuralese_buscar_codigo", "description": "Localiza archivos, funciones y lineas exactas (<200ms, ahorro >99% tokens) incluso con el servidor dormido.", "inputSchema": {"type": "object", "properties": {"pregunta": {"type": "string"}, "top_k": {"type": "integer", "default": 3}}, "required": ["pregunta"]}},
@@ -54,6 +85,20 @@ TOOLS = [
                 "actualizar_memoria": {"type": "boolean", "default": False},
             },
             "required": ["datos_sensor"],
+        },
+    },
+    {
+        "name": "neuralese_auditar_salud_sustratos",
+        "description": "Audita la salud (0 MB VRAM, sin GPU) de los sustratos ONP-v3: por defecto artifacts/sustrato_telemetria_onp_v3.pt y artifacts/sustrato_vision_onp_v3.pt; devuelve modalidad, dim_in, hidden_size, numero de acciones y umbrales OOD.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "rutas": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Rutas .pt de sustratos a auditar; por defecto los sustratos telemetria y vision ONP-v3.",
+                },
+            },
         },
     },
 ]
@@ -107,6 +152,17 @@ def procesar_mensaje_mcp(msg: dict, memoria_path: Path = MEMORIA_PATH_DEFAULT) -
                 texto = json.dumps(meta, ensure_ascii=False)
             except Exception as e:
                 texto = f"Error inspeccionando cartucho: {e}"
+        elif nombre == "neuralese_auditar_salud_sustratos":
+            try:
+                rutas = args.get("rutas") or [str(SUSTRATO_TEL_DEFAULT), str(SUSTRATO_VIS_DEFAULT)]
+                informes = [auditar_sustrato_salud(r) for r in rutas]
+                resumen = {i["ruta"]: i["estado"] for i in informes}
+                texto = json.dumps(
+                    {"protocolo": "ONP-v3.0", "auditoria": "salud_sustratos", "informes": informes, "resumen": resumen, "vram_mb": 0},
+                    ensure_ascii=False,
+                )
+            except Exception as e:
+                texto = json.dumps({"protocolo": "ONP-v3.0", "estado": "ERROR_AUDITORIA", "detalle": str(e)}, ensure_ascii=False)
         elif nombre == "neuralese_indexar_repo":
             try:
                 out = _post("/api/indexar-repo", {"ruta": args["ruta"]})

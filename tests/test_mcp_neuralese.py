@@ -17,6 +17,7 @@ def test_mcp_initialize_y_tools_list():
         "neuralese_buscar_codigo",
         "neuralese_inspeccionar_cartucho",
         "neuralese_ejecutar_pensamiento_continuo",
+        "neuralese_auditar_salud_sustratos",
     }
 
 
