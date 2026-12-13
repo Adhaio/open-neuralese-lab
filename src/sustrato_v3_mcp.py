@@ -209,10 +209,10 @@ class SustratoVivoONPv3:
         h_final = self.filtro(estado_mixto + delta_vivo, rms_destino=self.rms_latente)
         h_centrado = F.normalize(h_final - self._centroide, dim=-1)
         pred_idx = int(torch.argmax((h_centrado @ self._anclas_centradas.T).squeeze(0)).item())
-        cohesivo, motivo_coh = (True, 'ALTA_CONFIANZA_CUENCA') if diag_ood.similitud_max_ancla >= 0.85 else self.validar_cohesion_latente(relevancia, pred_idx, umbral_disonancia=0.50)
+        s_vec = (h_centrado @ self._anclas_centradas.T).squeeze(0); t2 = torch.topk(s_vec, k=min(2, s_vec.numel())).values; margen = float((t2[0] - t2[1]).item()) if t2.numel() > 1 else 1.0; cohesivo, motivo_coh = (margen >= 0.04, f'Margen atractor insuficiente ({margen:.4f} < 0.04)')
         if not cohesivo:
             return {"protocolo": "ONP-v3.0", "estado": "ABSTENCION_SEGURA", "accion_global": "FALLBACK_SEGURO_TEXTO", "tipo_rechazo": "DISONANCIA_COGNITIVA_INTERNA", "modalidad": self.modalidad, "motivo": motivo_coh, "confianza_cuenca": diag_ood.similitud_max_ancla, "ratio_energia": diag_ood.ratio_energia, "latencia_ms": ms, "vram_mb": 0}
 
         if actualizar_memoria:
-            self.buffer.actualizar_con_momentum(f"clase_{pred_idx}", h_final.squeeze(0), momentum=0.92)
+            self.buffer.actualizar_con_momentum(f"clase_{pred_idx}", h_final.squeeze(0), momentum=0.998)
         return {"protocolo": "ONP-v3.0", "estado": "CONSENSO_LATENTE_VALIDO", "accion_global": "EMITIR_RESOLUCION_LATENTE", "modalidad": self.modalidad, "accion_recomendada": self.acciones[pred_idx], "clase_id": pred_idx, "confianza_cuenca": diag_ood.similitud_max_ancla, "ratio_energia": diag_ood.ratio_energia, "relevancia_memorias": relevancia, "trayectoria_toxica": False, "latencia_ms": ms, "vram_mb": 0}

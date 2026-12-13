@@ -199,6 +199,7 @@ def evaluar_modalidad_onp_v3(
             h_sesion_base.expand_as(semillas) + 0.65 * semillas
         )
         delta_vivo, _ = buffer.negociar_impulso(estado_mixto)
+        _, pesos_tensor = buffer.operador(estado_mixto, anclas)
         h_negociado = filtro(estado_mixto + delta_vivo, rms_destino=rms_l39)
         h_centrado = F.normalize(h_negociado - centroide_anclas, dim=-1)
 
@@ -215,7 +216,8 @@ def evaluar_modalidad_onp_v3(
         loss_ce = F.cross_entropy(logits, y_tr_t)
         loss_cos = (1.0 - F.cosine_similarity(h_centrado, anclas_centradas[y_tr_t], dim=-1)).mean()
         loss_cuenca = (1.0 - F.cosine_similarity(semilla_centrada, anclas_centradas[y_tr_t], dim=-1)).mean()
-        loss = loss_ce + 1.5 * loss_cos + 0.8 * loss_cuenca + 1.0 * loss_ood
+        loss_cohesion = F.nll_loss(torch.log(pesos_tensor.clamp_min(1e-8)), y_tr_t)
+        loss = loss_ce + 1.5 * loss_cos + 0.8 * loss_cuenca + 0.8 * loss_cohesion + 1.0 * loss_ood
         loss.backward()
         opt.step()
         scheduler.step()
