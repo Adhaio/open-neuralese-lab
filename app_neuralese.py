@@ -281,7 +281,7 @@ async def api_importar_paquete(req: PaqueteImportReq):
     return {"ok": True, "total_docs": total, "memoria_kb": kb}
 
 
-from src.sustrato_v3_mcp import SUSTRATO_TEL_DEFAULT, SUSTRATO_VIS_DEFAULT, SustratoVivoONPv3
+from src.sustrato_v3_mcp import SUSTRATO_TEL_DEFAULT, SUSTRATO_VIS_DEFAULT, SustratoVivoONPv3, resumir_diagnostico_legible
 from benchmarks.calibrar_telemetria_vision import construir_dataset_telemetria, construir_dataset_vision
 
 class SimulacionONPv3Req(BaseModel):
@@ -326,6 +326,94 @@ async def api_onp_v3_simular(req: SimulacionONPv3Req):
         return sustrato.inferir_continuo(vec, actualizar_memoria=False)
 
     return await asyncio.to_thread(_run_sim)
+
+def _autodiagnostico_onp_v3_cpu() -> dict:
+    """Verifica los sustratos ONP-v3 en CPU (0 MB VRAM) y ejecuta una inferencia diagnostica.
+
+    Determinista y sin dependencias externas: usa el primer sustrato disponible
+    (telemetria por defecto, vision como respaldo) o sustratos temporales si no hay
+    artefactos en artifacts/. La sonda in-domain usa los datos de calibracion del
+    benchmark y la sonda OOD es un vector clavado (siempre ABSTENCION_SEGURA).
+    """
+    import torch
+    import torch.nn.functional as F
+    from src.buffer_vivo import BufferEstadoVivo
+    from src.filtro_estabilidad import FiltroOrtogonalOutliers
+    from src.sustrato_v3_mcp import CodificadorSemillaONPv3
+
+    sustratos = {
+        "telemetria": SUSTRATO_TEL_DEFAULT,
+        "vision": SUSTRATO_VIS_DEFAULT,
+    }
+    presentes = {m: r.exists() for m, r in sustratos.items()}
+    ruta_elegida = next((r for m, r in sustratos.items() if presentes[m]), None)
+    origen = "artifacts"
+    sustrato = None
+
+    if ruta_elegida is not None:
+        try:
+            sustrato = SustratoVivoONPv3.cargar(ruta_elegida)
+            x_in, _ = construir_dataset_telemetria(16) if ruta_elegida == SUSTRATO_TEL_DEFAULT else construir_dataset_vision(16)
+        except Exception:
+            sustrato = None  # artefacto ilegible o de otra dimension -> caemos al sustrato temporal
+            ruta_elegida = None
+    if sustrato is None:
+        origen = "temporal"
+        torch.manual_seed(42)
+        dim_in, hidden = 8, 32
+        acciones = ["ACCION_NOMINAL", "ACCION_ALERTA"]
+        anclas = torch.zeros(2, hidden)
+        anclas[0, :dim_in] = 3.0
+        anclas[1, dim_in:2 * dim_in] = 3.0
+        cod = CodificadorSemillaONPv3(dim_in=dim_in, hidden_size=hidden, bottleneck=16)
+        x_pos = torch.zeros(1, dim_in)
+        x_pos[0, 0] = 2.0
+        x_neg = torch.zeros(1, dim_in)
+        centroide = anclas.mean(dim=0, keepdim=True)
+        opt = torch.optim.Adam(cod.parameters(), lr=2e-2)
+        for _ in range(40):
+            opt.zero_grad()
+            loss = F.mse_loss(cod(x_pos), anclas[0:1]) + F.mse_loss(cod(x_neg), centroide)
+            loss.backward()
+            opt.step()
+        buf = BufferEstadoVivo(hidden_size=hidden, bottleneck_dim=16)
+        for idx, acc in enumerate(acciones):
+            buf.registrar_unidad(f"clase_{idx}", anclas[idx], {"accion": acc})
+        filtro = FiltroOrtogonalOutliers(hidden_size=hidden, rms_objetivo=1.0)
+        sustrato = SustratoVivoONPv3(
+            modalidad="autodiagnostico_cpu", dim_in=dim_in, hidden_size=hidden, acciones=acciones,
+            anclas=anclas, h_sesion_base=torch.zeros(1, hidden), codificador=cod, buffer=buf,
+            filtro=filtro, umbral_sim_cuenca=0.50, umbral_energia_min=0.30, umbral_energia_max=3.00,
+        )
+        x_in = x_pos
+
+    # Sonda in-domain (fija: primera muestra del dataset de calibracion) y sonda OOD determinista (sensor clavado -> varianza 0)
+    diag_in = sustrato.inferir_continuo(x_in[0].reshape(-1).tolist(), actualizar_memoria=False)
+    diag_ood = sustrato.inferir_continuo([99.0] * sustrato.dim_in, actualizar_memoria=False)
+    in_ok = diag_in.get("protocolo") == "ONP-v3.0" and diag_in.get("estado") in ("CONSENSO_LATENTE_VALIDO", "ABSTENCION_SEGURA")
+    ood_ok = diag_ood.get("estado") == "ABSTENCION_SEGURA" and diag_ood.get("vram_mb") == 0
+
+    return {
+        "ok": bool(in_ok and ood_ok),
+        "protocolo": "ONP-v3.0",
+        "resumen": resumir_diagnostico_legible(diag_in),
+        "dispositivo": "cpu",
+        "vram_mb": 0,
+        "sustratos": {
+            "telemetria": {"ruta": str(SUSTRATO_TEL_DEFAULT), "existe": presentes["telemetria"]},
+            "vision": {"ruta": str(SUSTRATO_VIS_DEFAULT), "existe": presentes["vision"]},
+        },
+        "autodiagnostico": {
+            "origen": origen,
+            "modalidad": sustrato.modalidad,
+            "in_domain": {**diag_in, "resumen": resumir_diagnostico_legible(diag_in)},
+            "ood_sensor_clavado": {**diag_ood, "resumen": resumir_diagnostico_legible(diag_ood)},
+        },
+    }
+
+@app.get("/api/onp-v3/salud-rapida")
+async def api_onp_v3_salud_rapida():
+    return await asyncio.to_thread(_autodiagnostico_onp_v3_cpu)
 
 if __name__ == "__main__":
     import uvicorn
