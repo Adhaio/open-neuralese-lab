@@ -161,8 +161,8 @@ def procesar_mensaje_mcp(msg: dict, memoria_path: Path = MEMORIA_PATH_DEFAULT) -
             except Exception as e:
                 texto = f"Error inspeccionando cartucho: {e}"
         elif nombre == "neuralese_consultar_memoria_episodica":
-        res = _tool_consultar_memoria_episodica(args)
-    elif nombre == "neuralese_auditar_salud_sustratos":
+            texto = json.dumps(_tool_consultar_memoria_episodica(args), ensure_ascii=False)
+        elif nombre == "neuralese_auditar_salud_sustratos":
             try:
                 rutas = args.get("rutas") or [str(SUSTRATO_TEL_DEFAULT), str(SUSTRATO_VIS_DEFAULT)]
                 informes = [auditar_sustrato_salud(r) for r in rutas]
