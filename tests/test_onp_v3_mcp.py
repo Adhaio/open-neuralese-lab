@@ -107,3 +107,12 @@ def test_mcp_pensamiento_continuo_resuelve_in_domain_y_bloquea_ood(tmp_path):
     payload_ood = json.loads(call_ood["result"]["content"][0]["text"])
     assert payload_ood["estado"] == "ABSTENCION_SEGURA"
     assert payload_ood["accion_global"] == "FALLBACK_SEGURO_TEXTO"
+
+def test_mcp_bloquea_sensor_clavado_y_disonancia_interna(tmp_path):
+    ruta_pt = _crear_sustrato_prueba(tmp_path)
+    call_clavado = procesar_mensaje_mcp({"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "neuralese_ejecutar_pensamiento_continuo", "arguments": {"datos_sensor": [99.0] * 8, "modalidad": "telemetria", "ruta_sustrato": str(ruta_pt)}}})
+    p_clavado = json.loads(call_clavado["result"]["content"][0]["text"])
+    assert p_clavado["estado"] == "ABSTENCION_SEGURA"
+    assert p_clavado["tipo_rechazo"] == "ANOMALIA_ESTATICA_SENSOR_CLAVADO"
+    ok, msg = SustratoVivoONPv3.validar_cohesion_latente({"clase_0": 0.92, "clase_1": 0.08}, clase_predicha_id=1)
+    assert ok is False and "DISONANCIA_INTERNA" in msg

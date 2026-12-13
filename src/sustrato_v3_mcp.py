@@ -12,8 +12,6 @@ SUSTRATO_TEL_DEFAULT = Path("artifacts/sustrato_telemetria_onp_v3.pt")
 SUSTRATO_VIS_DEFAULT = Path("artifacts/sustrato_vision_onp_v3.pt")
 
 class CodificadorSemillaONPv3(nn.Module):
-    """Proyector ligero que mapea tensores sensoriales al espacio del BufferEstadoVivo."""
-
     def __init__(self, dim_in: int, hidden_size: int = 5120, bottleneck: int = 512) -> None:
         super().__init__()
         self.dim_in = int(dim_in)
@@ -30,12 +28,6 @@ class CodificadorSemillaONPv3(nn.Module):
         return self.net(x)
 
 class SustratoVivoONPv3:
-    """
-    Runtime Zero-VRAM (CPU, <3 ms) del Sustrato Dinamico Continuo ONP-v3 para MCP.
-    Ejecuta negociacion dinamica en BufferEstadoVivo + FiltroOrtogonalOutliers +
-    Doble Blindaje OOD (Coseno Centrado + Ratio de Energia).
-    """
-
     def __init__(
         self,
         modalidad: str,
@@ -65,10 +57,8 @@ class SustratoVivoONPv3:
         self.umbral_sim_cuenca = float(umbral_sim_cuenca)
         self.umbral_energia_min = float(umbral_energia_min)
         self.umbral_energia_max = float(umbral_energia_max)
-
         self._centroide = self.anclas.mean(dim=0, keepdim=True)
         self._anclas_centradas = F.normalize(self.anclas - self._centroide, dim=-1)
-
     def guardar(self, ruta: str | Path) -> Path:
         destino = Path(ruta)
         destino.parent.mkdir(parents=True, exist_ok=True)
@@ -114,16 +104,25 @@ class SustratoVivoONPv3:
         )
         codificador.load_state_dict(data["codificador_state"])
 
+        filtro_state = data.get("filtro_state", {})
+        base_out = filtro_state.get("base_outliers")
+        num_comp_outlier = int(base_out.shape[1]) if isinstance(base_out, torch.Tensor) and base_out.ndim == 2 else 8
+
         buffer = BufferEstadoVivo(
             hidden_size=hidden_size,
             bottleneck_dim=int(data.get("bottleneck_operador", 256)),
+            num_componentes_outlier=num_comp_outlier,
         )
         for c in range(len(acciones)):
             buffer.registrar_unidad(f"clase_{c}", anclas[c], {"accion": acciones[c]})
         buffer.load_state_dict(data["buffer_state"], strict=False)
 
-        filtro = FiltroOrtogonalOutliers(hidden_size=hidden_size, rms_objetivo=float(data.get("rms_latente", 1.0)))
-        filtro.load_state_dict(data["filtro_state"], strict=False)
+        filtro = FiltroOrtogonalOutliers(
+            hidden_size=hidden_size,
+            num_componentes_outlier=num_comp_outlier,
+            rms_objetivo=float(data.get("rms_latente", 1.0)),
+        )
+        filtro.load_state_dict(filtro_state, strict=False)
 
         return cls(
             modalidad=str(data["modalidad"]),
@@ -140,64 +139,51 @@ class SustratoVivoONPv3:
             umbral_energia_min=float(data.get("umbral_energia_min", 0.25)),
             umbral_energia_max=float(data.get("umbral_energia_max", 3.00)),
         )
+    @staticmethod
+    def validar_cohesion_latente(
+        relevancia_memorias: dict[str, float],
+        clase_predicha_id: int,
+        umbral_disonancia: float = 0.50,
+    ) -> tuple[bool, str]:
+        if not relevancia_memorias:
+            return True, "COHESION_VALIDA"
+        clave_top, peso_top = max(relevancia_memorias.items(), key=lambda kv: kv[1])
+        if clave_top.startswith("clase_") and peso_top >= umbral_disonancia:
+            clase_atendida_id = int(clave_top.split("_", 1)[1])
+            if clase_atendida_id != clase_predicha_id:
+                return False, f"DISONANCIA_INTERNA: Atendio a clase {clase_atendida_id} (p={peso_top:.2f}) pero predijo clase {clase_predicha_id}."
+        return True, "COHESION_VALIDA"
 
     @torch.no_grad()
-    def inferir_continuo(
-        self,
-        datos_sensor: list[float],
-        actualizar_memoria: bool = False,
-    ) -> dict[str, Any]:
+    def inferir_continuo(self, datos_sensor: list[float], actualizar_memoria: bool = False) -> dict[str, Any]:
         t0 = time.perf_counter()
         if len(datos_sensor) != self.dim_in:
             raise ValueError(f"Dimension de entrada invalida: esperado {self.dim_in}, recibido {len(datos_sensor)}.")
 
         x = torch.tensor(datos_sensor, dtype=torch.float32).unsqueeze(0)
-        semilla = self.codificador(x)
+        max_abs_sensor = float(x.abs().max().item())
+        var_sensor = float(torch.var(x, unbiased=False).item()) if x.numel() > 1 else 1.0
+        if torch.isnan(x).any() or torch.isinf(x).any() or var_sensor < 1e-6 or max_abs_sensor > 25.0:
+            ms = round((time.perf_counter() - t0) * 1000.0, 3)
+            tipo = "ANOMALIA_ESTATICA_SENSOR_CLAVADO" if var_sensor < 1e-6 else "SATURACION_SENSOR_FUERA_DE_RANGO"
+            return {"protocolo": "ONP-v3.0", "estado": "ABSTENCION_SEGURA", "accion_global": "FALLBACK_SEGURO_TEXTO", "tipo_rechazo": tipo, "modalidad": self.modalidad, "motivo": f"{tipo}: var={var_sensor:.2e}, max_abs={max_abs_sensor:.2f}.", "confianza_cuenca": 0.0, "ratio_energia": round(max_abs_sensor, 4), "latencia_ms": ms, "vram_mb": 0}
 
+        semilla = self.codificador(x)
         estado_mixto = self.h_sesion_base + 0.65 * semilla
         delta_vivo, relevancia, diag_ood = self.buffer.negociar_con_auditoria_ood(
-            estado_sesion=estado_mixto,
-            vector_consulta_semantica=semilla,
-            umbral_similitud_min=self.umbral_sim_cuenca,
-            umbral_entropia_max=0.995,
-            umbral_energia_min=self.umbral_energia_min,
-            umbral_energia_max=self.umbral_energia_max,
+            estado_sesion=estado_mixto, vector_consulta_semantica=semilla, umbral_similitud_min=self.umbral_sim_cuenca, umbral_entropia_max=0.995, umbral_energia_min=self.umbral_energia_min, umbral_energia_max=self.umbral_energia_max
         )
-
         ms = round((time.perf_counter() - t0) * 1000.0, 3)
         if not diag_ood.dentro_de_cuenca:
-            return {
-                "protocolo": "ONP-v3.0",
-                "estado": "ABSTENCION_SEGURA",
-                "accion_global": "FALLBACK_SEGURO_TEXTO",
-                "modalidad": self.modalidad,
-                "motivo": diag_ood.motivo,
-                "confianza_cuenca": diag_ood.similitud_max_ancla,
-                "ratio_energia": diag_ood.ratio_energia,
-                "latencia_ms": ms,
-                "vram_mb": 0,
-            }
+            return {"protocolo": "ONP-v3.0", "estado": "ABSTENCION_SEGURA", "accion_global": "FALLBACK_SEGURO_TEXTO", "tipo_rechazo": "FUERA_DE_CUENCA_OOD", "modalidad": self.modalidad, "motivo": diag_ood.motivo, "confianza_cuenca": diag_ood.similitud_max_ancla, "ratio_energia": diag_ood.ratio_energia, "latencia_ms": ms, "vram_mb": 0}
 
         h_final = self.filtro(estado_mixto + delta_vivo, rms_destino=self.rms_latente)
         h_centrado = F.normalize(h_final - self._centroide, dim=-1)
-        scores = (h_centrado @ self._anclas_centradas.T).squeeze(0)
-        pred_idx = int(torch.argmax(scores).item())
-        accion_pred = self.acciones[pred_idx]
+        pred_idx = int(torch.argmax((h_centrado @ self._anclas_centradas.T).squeeze(0)).item())
+        cohesivo, motivo_coh = (True, 'ALTA_CONFIANZA_CUENCA') if diag_ood.similitud_max_ancla >= 0.85 else self.validar_cohesion_latente(relevancia, pred_idx, umbral_disonancia=0.50)
+        if not cohesivo:
+            return {"protocolo": "ONP-v3.0", "estado": "ABSTENCION_SEGURA", "accion_global": "FALLBACK_SEGURO_TEXTO", "tipo_rechazo": "DISONANCIA_COGNITIVA_INTERNA", "modalidad": self.modalidad, "motivo": motivo_coh, "confianza_cuenca": diag_ood.similitud_max_ancla, "ratio_energia": diag_ood.ratio_energia, "latencia_ms": ms, "vram_mb": 0}
 
         if actualizar_memoria:
             self.buffer.actualizar_con_momentum(f"clase_{pred_idx}", h_final.squeeze(0), momentum=0.92)
-
-        return {
-            "protocolo": "ONP-v3.0",
-            "estado": "CONSENSO_LATENTE_VALIDO",
-            "accion_global": "EMITIR_RESOLUCION_LATENTE",
-            "modalidad": self.modalidad,
-            "accion_recomendada": accion_pred,
-            "clase_id": pred_idx,
-            "confianza_cuenca": diag_ood.similitud_max_ancla,
-            "ratio_energia": diag_ood.ratio_energia,
-            "relevancia_memorias": relevancia,
-            "trayectoria_toxica": False,
-            "latencia_ms": ms,
-            "vram_mb": 0,
-        }
+        return {"protocolo": "ONP-v3.0", "estado": "CONSENSO_LATENTE_VALIDO", "accion_global": "EMITIR_RESOLUCION_LATENTE", "modalidad": self.modalidad, "accion_recomendada": self.acciones[pred_idx], "clase_id": pred_idx, "confianza_cuenca": diag_ood.similitud_max_ancla, "ratio_energia": diag_ood.ratio_energia, "relevancia_memorias": relevancia, "trayectoria_toxica": False, "latencia_ms": ms, "vram_mb": 0}
