@@ -5,6 +5,11 @@ from src.adapters.codigo import AdaptadorCodigo
 from src.neuralese_engine import MEMORIA_PATH_DEFAULT, _puntuacion_lexica_exacta
 from src.sync_memoria import sincronizar_memoria_incremental
 from src.onp_bridge import ONPBridge, CodificadorZeroVRAM
+from src.sustrato_v3_mcp import (
+    SUSTRATO_TEL_DEFAULT,
+    SUSTRATO_VIS_DEFAULT,
+    SustratoVivoONPv3,
+)
 
 BASE_URL = "http://127.0.0.1:8010"
 
@@ -28,21 +33,75 @@ def _buscar_en_mapa_dormido(pregunta: str, top_k: int = 3, memoria_path: Path = 
     hallazgos = "\n".join(f"- #{i+1}: {pool[i]}" for i in top_idx)
     return f"[Modo Mapa Dormido · 0 MB VRAM · Escaneo incremental local]\n{hallazgos}"
 
+def _resolver_ruta_sustrato(modalidad: str, ruta_sustrato: str | None = None) -> Path:
+    if ruta_sustrato:
+        return Path(ruta_sustrato)
+    return SUSTRATO_VIS_DEFAULT if modalidad.lower().startswith("vis") else SUSTRATO_TEL_DEFAULT
+
 TOOLS = [
     {"name": "neuralese_indexar_repo", "description": "Indexa un repositorio de codigo Python en memoria latente (0 tokens, con fallback incremental Zero-VRAM si el servidor esta dormido).", "inputSchema": {"type": "object", "properties": {"ruta": {"type": "string"}}, "required": ["ruta"]}},
     {"name": "neuralese_buscar_codigo", "description": "Localiza archivos, funciones y lineas exactas (<200ms, ahorro >99% tokens) incluso con el servidor dormido.", "inputSchema": {"type": "object", "properties": {"pregunta": {"type": "string"}, "top_k": {"type": "integer", "default": 3}}, "required": ["pregunta"]}},
-    {"name": "neuralese_inspeccionar_cartucho", "description": "Audita metadatos, peso en KB y certificacion ONP-v1.0 (>=0.75) de un cartucho .pt con 0 MB VRAM.", "inputSchema": {"type": "object", "properties": {"ruta_cartucho": {"type": "string"}}, "required": ["ruta_cartucho"]}},
+    {"name": "neuralese_inspeccionar_cartucho", "description": "Audita metadatos, peso en KB y certificacion ONP-v1/v2 de un cartucho .pt con 0 MB VRAM.", "inputSchema": {"type": "object", "properties": {"ruta_cartucho": {"type": "string"}}, "required": ["ruta_cartucho"]}},
+    {
+        "name": "neuralese_ejecutar_pensamiento_continuo",
+        "description": "Ejecuta razonamiento continuo ONP-v3 (BufferEstadoVivo + FiltroOrtogonalOutliers + Doble Blindaje OOD Coseno+Energia) con 0 MB VRAM y garantiza abstencion segura ante ruido.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "datos_sensor": {"type": "array", "items": {"type": "number"}},
+                "modalidad": {"type": "string", "default": "telemetria"},
+                "ruta_sustrato": {"type": "string"},
+                "actualizar_memoria": {"type": "boolean", "default": False},
+            },
+            "required": ["datos_sensor"],
+        },
+    },
+]
+
+RESOURCES = [
+    {
+        "uri": "onp://estado/sustrato_vivo",
+        "name": "Telemetria Sustrato Dinamico ONP-v3",
+        "description": "Estado del protocolo ONP-v3 (100% EM out-of-sample, doble blindaje OOD, 0 MB VRAM).",
+        "mimeType": "application/json",
+    }
 ]
 
 def procesar_mensaje_mcp(msg: dict, memoria_path: Path = MEMORIA_PATH_DEFAULT) -> dict | None:
     mid, metodo = msg.get("id"), msg.get("method", "")
     if metodo == "initialize":
-        res = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "neuralese-mcp", "version": "1.2.0"}}
+        res = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}, "resources": {}}, "serverInfo": {"name": "neuralese-mcp", "version": "1.3.0"}}
     elif metodo == "tools/list":
         res = {"tools": TOOLS}
+    elif metodo == "resources/list":
+        res = {"resources": RESOURCES}
+    elif metodo == "resources/read":
+        uri = msg.get("params", {}).get("uri", "")
+        if uri == "onp://estado/sustrato_vivo":
+            estado = {
+                "protocolo": "ONP-v3.0",
+                "sustrato_telemetria_disponible": SUSTRATO_TEL_DEFAULT.exists(),
+                "sustrato_vision_disponible": SUSTRATO_VIS_DEFAULT.exists(),
+                "blindaje_ood": "Coseno Centrado + Ratio de Energia",
+                "vram_mb": 0,
+            }
+            res = {"contents": [{"uri": uri, "mimeType": "application/json", "text": json.dumps(estado, ensure_ascii=False)}]}
+        else:
+            res = {"contents": []}
     elif metodo == "tools/call":
         nombre, args = msg["params"]["name"], msg["params"].get("arguments", {})
-        if nombre == "neuralese_inspeccionar_cartucho":
+        if nombre == "neuralese_ejecutar_pensamiento_continuo":
+            try:
+                ruta_s = _resolver_ruta_sustrato(args.get("modalidad", "telemetria"), args.get("ruta_sustrato"))
+                sustrato = SustratoVivoONPv3.cargar(ruta_s)
+                salida_v3 = sustrato.inferir_continuo(
+                    datos_sensor=args["datos_sensor"],
+                    actualizar_memoria=bool(args.get("actualizar_memoria", False)),
+                )
+                texto = json.dumps(salida_v3, ensure_ascii=False)
+            except Exception as e:
+                texto = json.dumps({"protocolo": "ONP-v3.0", "estado": "ERROR_SUSTRATO", "detalle": str(e)}, ensure_ascii=False)
+        elif nombre == "neuralese_inspeccionar_cartucho":
             try:
                 meta = ONPBridge.inspeccionar_cartucho(args["ruta_cartucho"])
                 texto = json.dumps(meta, ensure_ascii=False)

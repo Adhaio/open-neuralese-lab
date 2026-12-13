@@ -8,11 +8,16 @@ import mcp_neuralese
 def test_mcp_initialize_y_tools_list():
     resp_init = mcp_neuralese.procesar_mensaje_mcp({"jsonrpc": "2.0", "id": 1, "method": "initialize"})
     assert resp_init is not None
-    assert resp_init["result"]["serverInfo"]["version"] == "1.2.0"
+    assert resp_init["result"]["serverInfo"]["version"] == "1.3.0"
 
     resp_tools = mcp_neuralese.procesar_mensaje_mcp({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
     nombres = {t["name"] for t in resp_tools["result"]["tools"]}
-    assert nombres == {"neuralese_indexar_repo", "neuralese_buscar_codigo", "neuralese_inspeccionar_cartucho"}
+    assert nombres == {
+        "neuralese_indexar_repo",
+        "neuralese_buscar_codigo",
+        "neuralese_inspeccionar_cartucho",
+        "neuralese_ejecutar_pensamiento_continuo",
+    }
 
 
 def test_mcp_notificacion_sin_id_no_responde():
