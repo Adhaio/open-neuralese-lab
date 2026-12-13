@@ -11,6 +11,35 @@ from src.filtro_estabilidad import FiltroOrtogonalOutliers
 SUSTRATO_TEL_DEFAULT = Path("artifacts/sustrato_telemetria_onp_v3.pt")
 SUSTRATO_VIS_DEFAULT = Path("artifacts/sustrato_vision_onp_v3.pt")
 
+def resumir_diagnostico_legible(resultado: dict[str, Any]) -> str:
+    """Formatea el dict de diagnostico de inferir_continuo en una unica linea legible.
+
+    Determinista: solo lee claves del dict, sin relog, sin aleatoriedad y sin E/S.
+    Cubre estado=CONSENSO_LATENTE_VALIDO (accion recomendada) y estado=ABSTENCION_SEGURA
+    (accion global / tipo de rechazo).
+    """
+    if not isinstance(resultado, dict):
+        raise TypeError("resumir_diagnostico_legible espera un dict de diagnostico ONP-v3.0.")
+
+    estado = str(resultado.get("estado", "ESTADO_DESCONOCIDO"))
+    confianza = float(resultado.get("confianza_cuenca", 0.0))
+    latencia = float(resultado.get("latencia_ms", 0.0))
+
+    if estado == "CONSENSO_LATENTE_VALIDO":
+        accion = str(resultado.get("accion_recomendada", resultado.get("accion_global", "SIN_ACCION")))
+        detalle = f"accion={accion}"
+    elif estado == "ABSTENCION_SEGURA":
+        accion = str(resultado.get("accion_global", "SIN_ACCION"))
+        tipo_rechazo = str(resultado.get("tipo_rechazo", "RECHAZO_SIN_ESPECIFICAR"))
+        detalle = f"accion={accion}, rechazo={tipo_rechazo}"
+    else:
+        detalle = "accion=SIN_ACCION"
+
+    return (
+        f"[ONP-v3.0] {estado} | {detalle} | "
+        f"confianza={confianza:.4f} | latencia={latencia:.3f}ms"
+    )
+
 class CodificadorSemillaONPv3(nn.Module):
     def __init__(self, dim_in: int, hidden_size: int = 5120, bottleneck: int = 512) -> None:
         super().__init__()

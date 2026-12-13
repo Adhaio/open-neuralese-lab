@@ -5,7 +5,7 @@ import torch.nn.functional as F
 from mcp_neuralese import procesar_mensaje_mcp
 from src.buffer_vivo import BufferEstadoVivo
 from src.filtro_estabilidad import FiltroOrtogonalOutliers
-from src.sustrato_v3_mcp import CodificadorSemillaONPv3, SustratoVivoONPv3
+from src.sustrato_v3_mcp import CodificadorSemillaONPv3, SustratoVivoONPv3, resumir_diagnostico_legible
 
 def _crear_sustrato_prueba(tmp_path):
     torch.manual_seed(77)
@@ -116,3 +116,60 @@ def test_mcp_bloquea_sensor_clavado_y_disonancia_interna(tmp_path):
     assert p_clavado["tipo_rechazo"] == "ANOMALIA_ESTATICA_SENSOR_CLAVADO"
     ok, msg = SustratoVivoONPv3.validar_cohesion_latente({"clase_0": 0.92, "clase_1": 0.08}, clase_predicha_id=1)
     assert ok is False and "DISONANCIA_INTERNA" in msg
+
+def test_resumir_diagnostico_legible_consenso_valido():
+    resultado = {
+        "protocolo": "ONP-v3.0",
+        "estado": "CONSENSO_LATENTE_VALIDO",
+        "accion_global": "EMITIR_RESOLUCION_LATENTE",
+        "accion_recomendada": "ACCION_NOMINAL",
+        "clase_id": 0,
+        "confianza_cuenca": 0.923456,
+        "latencia_ms": 12.3456,
+    }
+    resumen = resumir_diagnostico_legible(resultado)
+    assert "\n" not in resumen
+    assert "CONSENSO_LATENTE_VALIDO" in resumen
+    assert "accion=ACCION_NOMINAL" in resumen
+    assert "confianza=0.9235" in resumen
+    assert "latencia=12.346ms" in resumen
+
+def test_resumir_diagnostico_legible_abstencion_segura():
+    resultado = {
+        "protocolo": "ONP-v3.0",
+        "estado": "ABSTENCION_SEGURA",
+        "accion_global": "FALLBACK_SEGURO_TEXTO",
+        "tipo_rechazo": "FUERA_DE_CUENCA_OOD",
+        "confianza_cuenca": 0.12,
+        "latencia_ms": 3.5,
+    }
+    resumen = resumir_diagnostico_legible(resultado)
+    assert "\n" not in resumen
+    assert "ABSTENCION_SEGURA" in resumen
+    assert "accion=FALLBACK_SEGURO_TEXTO" in resumen
+    assert "rechazo=FUERA_DE_CUENCA_OOD" in resumen
+    assert "confianza=0.1200" in resumen
+    assert "latencia=3.500ms" in resumen
+
+def test_resumir_diagnostico_legible_es_determinista_y_no_muta_entrada():
+    resultado = {
+        "estado": "ABSTENCION_SEGURA",
+        "accion_global": "FALLBACK_SEGURO_TEXTO",
+        "tipo_rechazo": "ANOMALIA_ESTATICA_SENSOR_CLAVADO",
+        "confianza_cuenca": 0.0,
+        "latencia_ms": 0.042,
+    }
+    snapshot = json.loads(json.dumps(resultado))
+    resumenes = [resumir_diagnostico_legible(resultado) for _ in range(5)]
+    assert all(r == resumenes[0] for r in resumenes)
+    assert "ANOMALIA_ESTATICA_SENSOR_CLAVADO" in resumenes[0]
+    assert resultado == snapshot
+
+def test_resumir_diagnostico_legible_estado_desconocido_y_tipo_invalido():
+    desconocido = resumir_diagnostico_legible({"estado": "OTRO"})
+    assert "OTRO" in desconocido and "confianza=0.0000" in desconocido and "latencia=0.000ms" in desconocido
+    try:
+        resumir_diagnostico_legible("no soy un dict")  # type: ignore[arg-type]
+        assert False, "Se esperaba TypeError"
+    except TypeError:
+        pass
