@@ -1,4 +1,12 @@
-﻿import json, sys, urllib.request
+
+def _tool_consultar_memoria_episodica(args: dict) -> dict:
+    from src.memoria_episodica_onp import MEMORIA_EPISODICA_PATH, ProyectorMemoriaEpisodicaONP
+    if not MEMORIA_EPISODICA_PATH.exists():
+        return {"estado": "ABSTENCION_SEGURA", "motivo": "Indice episodico no generado aun.", "resultados": [], "vram_mb": 0}
+    proy = ProyectorMemoriaEpisodicaONP.cargar(MEMORIA_EPISODICA_PATH)
+    return proy.consultar(str(args.get("consulta", "")), top_k=int(args.get("top_k", 3)))
+
+import json, sys, urllib.request
 from pathlib import Path
 import torch
 from src.adapters.codigo import AdaptadorCodigo
@@ -152,7 +160,7 @@ def procesar_mensaje_mcp(msg: dict, memoria_path: Path = MEMORIA_PATH_DEFAULT) -
                 texto = json.dumps(meta, ensure_ascii=False)
             except Exception as e:
                 texto = f"Error inspeccionando cartucho: {e}"
-        elif nombre == "neuralese_auditar_salud_sustratos":
+        elif nombre == "neuralese_consultar_memoria_episodica": _tool_consultar_memoria_episodica, "neuralese_auditar_salud_sustratos":
             try:
                 rutas = args.get("rutas") or [str(SUSTRATO_TEL_DEFAULT), str(SUSTRATO_VIS_DEFAULT)]
                 informes = [auditar_sustrato_salud(r) for r in rutas]
