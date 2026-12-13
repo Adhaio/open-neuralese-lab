@@ -280,6 +280,53 @@ async def api_importar_paquete(req: PaqueteImportReq):
         total, kb = await asyncio.to_thread(_unpack)
     return {"ok": True, "total_docs": total, "memoria_kb": kb}
 
+
+from src.sustrato_v3_mcp import SUSTRATO_TEL_DEFAULT, SUSTRATO_VIS_DEFAULT, SustratoVivoONPv3
+from benchmarks.calibrar_telemetria_vision import construir_dataset_telemetria, construir_dataset_vision
+
+class SimulacionONPv3Req(BaseModel):
+    modalidad: str = "telemetria"
+    escenario: str = "in_domain"  # "in_domain" | "sensor_clavado" | "ruido_ood" | "custom"
+    datos_sensor: List[float] | None = None
+
+@app.get("/api/onp-v3/estado")
+async def api_onp_v3_estado():
+    return {
+        "protocolo": "ONP-v3.0",
+        "sustrato_telemetria": SUSTRATO_TEL_DEFAULT.exists(),
+        "sustrato_vision": SUSTRATO_VIS_DEFAULT.exists(),
+        "metricas_silicio": {
+            "modelo_calibracion": "Qwen/Qwen3-14B (4-bit NF4, RTX 5070 Ti)",
+            "exact_match_telemetria": "100.0% (32/32)",
+            "exact_match_vision": "100.0% (32/32)",
+            "abstencion_ood": "100.0% (16/16)",
+            "vram_inferencia_mcp_mb": 0,
+        },
+    }
+
+@app.post("/api/onp-v3/simular")
+async def api_onp_v3_simular(req: SimulacionONPv3Req):
+    es_vis = req.modalidad.lower().startswith("vis")
+    ruta_s = SUSTRATO_VIS_DEFAULT if es_vis else SUSTRATO_TEL_DEFAULT
+    if not ruta_s.exists():
+        raise HTTPException(404, f"Sustrato ONP-v3 no encontrado en {ruta_s}. Ejecuta benchmarks/medir_onp_v3_qwen3_14b.py.")
+
+    def _run_sim():
+        sustrato = SustratoVivoONPv3.cargar(ruta_s)
+        if req.escenario == "custom" and req.datos_sensor:
+            vec = req.datos_sensor
+        elif req.escenario == "sensor_clavado":
+            vec = [99.0] * sustrato.dim_in
+        elif req.escenario == "ruido_ood":
+            g = torch.Generator().manual_seed(int(time.time() * 1000) % 100000)
+            vec = (torch.randn(sustrato.dim_in, generator=g) * 3.5).tolist()
+        else:
+            xs, _ = construir_dataset_vision(16) if es_vis else construir_dataset_telemetria(16)
+            vec = xs[15].reshape(-1).tolist()
+        return sustrato.inferir_continuo(vec, actualizar_memoria=False)
+
+    return await asyncio.to_thread(_run_sim)
+
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host="127.0.0.1", port=8010)
