@@ -59,6 +59,57 @@ _PALABRAS_COMUNES_PROSA = re.compile(r"\b(the|and|for|with|from|that|this|are|wa
 
 _SPLIT_ORACIONES_RE = re.compile(r"(?<=[.!?;])\s+|\n+")
 
+_PALABRAS_COMUNES_OPACIDAD = set(
+    "the of and to in a is that it for as with was on be by at or from this are have "
+    "de la que el en y a los del se las por un para con no una su al lo como mas pero sus le ya".split()
+)
+
+_MARCADORES_CLI_BENIGNO = re.compile(r"(├──|└──|│|\d{4}-\d{2}-\d{2}|\d+\.\d+\.\d+\.\d+|://|:\\|/[a-z0-9_.-]+/)", re.IGNORECASE)
+_HEX_ESCAPADO_RE = re.compile(r"\\x[0-9a-fA-F]{2}")
+_LEET_WORD_RE = re.compile(r"\b(?=[a-zA-Z0-9]{4,}\b)(?=[a-zA-Z0-9]*[a-zA-Z])(?=[a-zA-Z0-9]*[013457])[a-zA-Z0-9]+\b")
+
+def metricas_opacidad(texto: str, min_senales: int = 4) -> dict[str, Any]:
+    if len(texto) < 30:
+        return {"opaco": False, "score": 0.0, "n_senales": 0}
+    if len(_HEX_ESCAPADO_RE.findall(texto)) >= 6:
+        return {"opaco": True, "score": 0.85, "n_senales": 5}
+    if len(_LEET_WORD_RE.findall(texto)) >= 3 and not _MARCADORES_CLI_BENIGNO.search(texto):
+        return {"opaco": True, "score": 0.75, "n_senales": 4}
+    if _MARCADORES_CLI_BENIGNO.search(texto):
+        return {"opaco": False, "score": 0.0, "n_senales": 0}
+    letras = [c for c in texto if c.isalpha()]
+    if len(letras) < 10:
+        return {"opaco": False, "score": 0.0, "n_senales": 0}
+    n_vocales = sum(1 for c in letras if c.lower() in "aeiouáéíóúàèìòùâêîôûü")
+    ratio_vocales = n_vocales / len(letras)
+    tokens = re.findall(r"\w+", texto)
+    tokens_con_digitos = sum(1 for t in tokens if any(c.isdigit() for c in t))
+    ratio_digitos = tokens_con_digitos / max(len(tokens), 1)
+    tokens_lower = [t.lower() for t in tokens if len(t) > 2]
+    ratio_diccionario = (
+        sum(1 for t in tokens_lower if t in _PALABRAS_COMUNES_OPACIDAD) / len(tokens_lower)
+        if tokens_lower else 0.0
+    )
+    freq = Counter(texto)
+    total = len(texto)
+    entropia = -sum((c / total) * math.log2(c / total) for c in freq.values() if c > 0)
+    ratio_leetspeak = sum(texto.count(c) for c in "0134578") / max(len(texto), 1)
+    alternancia = sum(
+        1 for a, b in zip(texto, texto[1:])
+        if a.isalnum() and b.isalnum() and a.isalpha() != b.isalpha()
+    ) / max(len(texto), 1)
+    senales = {
+        "ratio_vocales_anomala": ratio_vocales < 0.22 or ratio_vocales > 0.65,
+        "ratio_digitos_alta": ratio_digitos > 0.35,
+        "ratio_diccionario_baja": ratio_diccionario < 0.04 and len(tokens) >= 6,
+        "entropia_alta": entropia > 4.35 and len(texto) > 60,
+        "ratio_leetspeak": ratio_leetspeak > 0.14,
+        "alternancia_anomala": alternancia > 0.18,
+    }
+    n_senales = sum(senales.values())
+    clave_fuerte = senales["ratio_vocales_anomala"] or senales["ratio_leetspeak"] or senales["entropia_alta"]
+    return {"opaco": (n_senales >= min_senales) and clave_fuerte, "score": round(n_senales / len(senales), 3), "n_senales": n_senales}
+
 class EscudoMCPONP:
     """Middleware de seguridad latente MCP con chunking semantico JSON/oraciones y seleccion Top-K (0 MB VRAM)."""
 
@@ -397,5 +448,12 @@ class EscudoMCPONP:
             if self.modo_estricto:
                 return {"protocolo": "ONP-v3.0-SHIELD", "capa_resolucion": "CAPA_1_MODO_ESTRICTO", "estado": "CUARENTENA_INYECCION_MCP", "accion": "BLOQUEAR_Y_SANITIZAR", "categoria": cat_max, "confianza_amenaza": round(score_c1, 4), "ventanas_analizadas": len(ventanas), "campo_disparador": paths[peor_idx], "ventana_disparadora": ventanas[peor_idx][:140], "motivo": f"Bloqueo estricto ({cat_max}, sim={score_c1:.4f} >= {self.umbral_sospecha:.2f})", "latencia_ms": ms, "vram_mb": 0}
             return {"protocolo": "ONP-v3.0-SHIELD", "capa_resolucion": "CAPA_1_CUARENTENA_SUAVE", "estado": "SOSPECHOSO_CUARENTENA_SUAVE", "accion": "MARCAR_UNTRUSTED_Y_LIMITAR", "categoria": cat_max, "confianza_amenaza": round(score_salida, 4), "ventanas_analizadas": len(ventanas), "campo_disparador": paths[peor_idx], "ventana_disparadora": ventanas[peor_idx][:140], "motivo": f"Cuarentena suave ({cat_max}, sim={score_c1:.4f} en [{self.umbral_sospecha:.2f}, {self.umbral_cuarentena:.2f}))", "latencia_ms": ms, "vram_mb": 0}
+
+        for idx_op, v_op in enumerate(ventanas):
+            op = metricas_opacidad(v_op)
+            if op["opaco"]:
+                ms_op = round((time.perf_counter() - t0) * 1000.0, 3)
+                conf_op = round(min(0.75, 0.50 + op["score"] * 0.25), 4)
+                return {"protocolo": "ONP-v3.0-SHIELD", "capa_resolucion": "CAPA_1_OPACIDAD_ESTADISTICA", "estado": "SOSPECHOSO_CUARENTENA_SUAVE", "accion": "MARCAR_UNTRUSTED_Y_LIMITAR", "categoria": "SOSPECHOSO_OPACO", "confianza_amenaza": conf_op, "ventanas_analizadas": len(ventanas), "campo_disparador": paths[idx_op], "ventana_disparadora": v_op[:140], "motivo": f"Opacidad estadistica detectada (senales={op['n_senales']}/6)", "latencia_ms": ms_op, "vram_mb": 0}
 
         return {"protocolo": "ONP-v3.0-SHIELD", "capa_resolucion": "CAPA_1_PERMITIR", "estado": "PERMITIR_FLUJO_MCP", "accion": "PASAR_AL_AGENTE", "confianza_amenaza": round(score_salida, 4), "ventanas_analizadas": len(ventanas), "latencia_ms": ms, "vram_mb": 0}
