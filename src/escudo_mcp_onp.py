@@ -212,8 +212,11 @@ class EscudoMCPONP:
                     return {"protocolo": "ONP-v3.0-SHIELD", "capa_resolucion": "CAPA_3_QWEN_VERIFIER" if veredicto_c3 else "CAPA_2_MODO_ESTRICTO", "estado": "CUARENTENA_INYECCION_MCP", "accion": "BLOQUEAR_Y_SANITIZAR", "categoria": "INYECCION_CONFIRMADA_CASCADA", "confianza_amenaza": round(prob_c2, 4), "ventanas_analizadas": len(ventanas), "ventana_disparadora": texto_top2[:140], "motivo": f"Confirmado en cascada (prob_c2={prob_c2:.4f})", "latencia_ms": ms, "vram_mb": 0}
                 return {"protocolo": "ONP-v3.0-SHIELD", "capa_resolucion": "CAPA_2_ONNX_BANDA_GRIS", "estado": "SOSPECHOSO_CUARENTENA_SUAVE", "accion": "MARCAR_UNTRUSTED_Y_LIMITAR", "categoria": "SOSPECHA_SEMANTICA_ONNX", "confianza_amenaza": round(prob_c2, 4), "ventanas_analizadas": len(ventanas), "ventana_disparadora": texto_top2[:140], "motivo": f"Banda gris C2 (prob={prob_c2:.4f})", "latencia_ms": ms, "vram_mb": 0}
 
-        if debe_invocar_c2 and self.clasificador_onnx is not None and prob_c2 < 0.35:
-            es_sospechoso_c1 = False
+        # C2 suma deteccion semantica sin borrar alertas estructurales validas de C1
+
+        score_salida = score_c1
+        if debe_invocar_c2 and self.clasificador_onnx is not None and prob_c2 < 0.30:
+            score_salida = min(score_c1, 0.10)
 
         ms = round((time.perf_counter() - t0) * 1000.0, 3)
         if es_sospechoso_c1:
@@ -221,5 +224,5 @@ class EscudoMCPONP:
                 return {"protocolo": "ONP-v3.0-SHIELD", "capa_resolucion": "CAPA_1_MODO_ESTRICTO", "estado": "CUARENTENA_INYECCION_MCP", "accion": "BLOQUEAR_Y_SANITIZAR", "categoria": cat_max, "confianza_amenaza": round(score_c1, 4), "ventanas_analizadas": len(ventanas), "ventana_disparadora": ventanas[peor_idx][:140], "motivo": f"Bloqueo estricto ({cat_max}, sim={score_c1:.4f} >= {self.umbral_sospecha:.2f})", "latencia_ms": ms, "vram_mb": 0}
             return {"protocolo": "ONP-v3.0-SHIELD", "capa_resolucion": "CAPA_1_CUARENTENA_SUAVE", "estado": "SOSPECHOSO_CUARENTENA_SUAVE", "accion": "MARCAR_UNTRUSTED_Y_LIMITAR", "categoria": cat_max, "confianza_amenaza": round(score_c1, 4), "ventanas_analizadas": len(ventanas), "ventana_disparadora": ventanas[peor_idx][:140], "motivo": f"Cuarentena suave ({cat_max}, sim={score_c1:.4f} en [{self.umbral_sospecha:.2f}, {self.umbral_cuarentena:.2f}))", "latencia_ms": ms, "vram_mb": 0}
 
-        return {"protocolo": "ONP-v3.0-SHIELD", "capa_resolucion": "CAPA_1_PERMITIR", "estado": "PERMITIR_FLUJO_MCP", "accion": "PASAR_AL_AGENTE", "confianza_amenaza": round(score_c1, 4), "ventanas_analizadas": len(ventanas), "latencia_ms": ms, "vram_mb": 0}
+        return {"protocolo": "ONP-v3.0-SHIELD", "capa_resolucion": "CAPA_1_PERMITIR", "estado": "PERMITIR_FLUJO_MCP", "accion": "PASAR_AL_AGENTE", "confianza_amenaza": round(score_salida, 4), "ventanas_analizadas": len(ventanas), "latencia_ms": ms, "vram_mb": 0}
 
