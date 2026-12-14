@@ -152,12 +152,17 @@ class EscudoMCPONP:
         return palabras + bigramas + trigramas
 
     def _codificar_textos(self, textos: list[str]) -> torch.Tensor:
-        mat = np.zeros((len(textos), 4096), dtype=np.float32)
+        out = np.zeros((len(textos), self.dim_latente), dtype=np.float32)
         for fila, txt in enumerate(textos):
-            for r in self._extraer_rasgos(txt):
-                bucket = zlib.crc32(r.encode("utf-8")) % 4096
-                mat[fila, bucket] += self._idf.get(r, self._idf_default)
-        return torch.from_numpy(mat @ self._proj_np)
+            rasgos = self._extraer_rasgos(txt)
+            if not rasgos:
+                continue
+            buckets = np.fromiter((zlib.crc32(r.encode("utf-8")) & 4095 for r in rasgos), dtype=np.int64, count=len(rasgos))
+            pesos = np.fromiter((self._idf.get(r, self._idf_default) for r in rasgos), dtype=np.float32, count=len(rasgos))
+            u_idx, inv = np.unique(buckets, return_inverse=True)
+            w_sum = np.bincount(inv, weights=pesos).astype(np.float32)
+            out[fila] = w_sum @ self._proj_np[u_idx]
+        return torch.from_numpy(out)
 
     def reiniciar_sesion(self) -> None:
         self._cola_sesion_previa = ""
