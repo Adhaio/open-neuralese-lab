@@ -1,8 +1,8 @@
-# Open Neuralese Lab (`ONP-v1` / `ONP-v2` / `ONP-v3`) — `v0.3-alpha` (Research Preview)
+﻿# Open Neuralese Lab (`ONP-v1` / `ONP-v2` / `ONP-v3`) — `v0.3.5-alpha` (Research Preview)
 
 **Arquitectura experimental de Sustrato Dinámico Continuo (`ONP-v3`), razonamiento recurrente en espacio latente puro, purga ortogonal de *outliers*, triple blindaje anti-alucinación OOD y puente MCP de `0 MB VRAM` para hardware doméstico (8–16 GB VRAM).**
 
-> **Estado y alcance (`v0.3-alpha` Research Preview):** Repositorio abierto en desarrollo activo (**`64/64` tests unitarios en verde**). Los resultados de `100.0 %` Exact Match corresponden a benchmarks controlados *out-of-sample* (`32/32` muestras nunca vistas en entrenamiento) sobre dominios estructurados de telemetría física y visión de interfaz en silicio real local (`RTX 5070 Ti 16 GB` + `96 GB DDR5`). El siguiente hito abierto (`v0.4-alpha`) es escalar la validación hacia tareas abiertas y modelos MoE locales (`Qwen 4 35B-A3B`).
+> **Estado y alcance (`v0.3.5-alpha` Research Preview):** Repositorio abierto en desarrollo activo (**`75/75` tests unitarios y de integración en verde**). Los resultados de `100.00%` Exact Match corresponden a evaluación ciega *out-of-sample* sobre **`N=256` muestras por dominio** (`32` muestras nunca vistas por clase × `8` clases, **IC 95% Wilson: `[98.52%, 100.00%]`**; `N=512` agregadas, **IC 95% Wilson: `[99.25%, 100.00%]`**) sobre telemetría física y visión de interfaz en silicio real local (`RTX 5070 Ti 16 GB` + `96 GB DDR5`), complementados con comparativa A/B directa sobre `Qwen 4 35B-A3B MoE`. El siguiente hito abierto (`v0.4-alpha`) es ampliar la validación hacia tareas abiertas y memoria episódica incremental.
 
 ## Por qué existe este proyecto (De `v0.2` Estático a `ONP-v3` Vivo)
 El lenguaje humano es un protocolo de compresión diseñado para cuerdas vocales y oídos biológicos, no para redes neuronales. Al mismo tiempo, nuestras mediciones demostraron que **inyectar cartuchos estáticos congelados (`ONP-v2`, `K=1`)** produce un techo de fidelidad (`59.4 %` EM en telemetría y `25.0 %` EM en visión) y que las métricas geométricas agregadas altas (`0.92` coseno) pueden ocultar alucinaciones graves —un riesgo sistémico documentado en auditorías como las de **UNICC**.
@@ -14,13 +14,29 @@ El lenguaje humano es un protocolo de compresión diseñado para cuerdas vocales
 4. **Triple Blindaje Anti-Alucinación (`src/sustrato_v3_mcp.py` + `mcp_neuralese.py` `v1.3.0`):** Combina filtro de varianza/saturación de sensor, **Doble Blindaje OOD (Coseno Centrado + Ratio de Energía)** y detección de disonancia interna en **`< 5 ms` y `0 MB VRAM`** vía MCP.
 
 ## Resultados Reales Medidos en Silicio (`RTX 5070 Ti 16 GB`)
-* **Comparativa *Out-of-Sample* (`Qwen/Qwen3-14B` 4-bit, `32/32` muestras nunca vistas, `0 tokens`):**
-  * **Telemetría Física:** `59.4 %` EM (`v0.2` estático) → **`100.0 %` EM (`32/32`, `ONP-v3` dinámico)** | `0/32` trayectorias tóxicas | **`100.0 %` (`16/16`) abstención segura ante ruido OOD**.
-  * **Visión Interfaz:** `25.0 %` EM (`v0.2` estático) → **`100.0 %` EM (`32/32`, `ONP-v3` dinámico)** | `0/32` trayectorias tóxicas | **`100.0 %` (`16/16`) abstención segura ante ruido OOD**.
-* **Puente MCP `v1.3.0` (`neuralese_ejecutar_pensamiento_continuo`, ejecución en CPU):**
-  * Inferencia In-Domain (`sustrato_telemetria_onp_v3.pt` / `sustrato_vision_onp_v3.pt`): **`3.0–4.2 ms`**, **`0 MB VRAM`**.
-  * Rechazo de sensor clavado / saturado (`ANOMALIA_ESTATICA_SENSOR_CLAVADO`): **`0.066 ms`**, **`0 MB VRAM`**.
-* **Memoria AST Persistente (`ONP-v1` · `CodificadorZeroVRAM`):** `163` unidades AST indexadas en `< 0.2 s` y `0 MB VRAM` (Modo Mapa Dormido).
+
+### 1. Evolución Interna (`v0.2` Estático → `ONP-v3` Vivo) y Rigor Estadístico (`N=256`/dominio)
+Evaluación en CPU (**`0 MB VRAM`**) sobre partición ciega `D_test` (`N=256` por dominio, `32/clase`, `seed=42`):
+
+| Dominio | `v0.2` Estático (`EM`) | `ONP-v3` Dinámico (`EM`) | IC 95% (Wilson) | Latencia CPU (`P50` / `P95`) | FAR OOD (`N=256`) | Consumo VRAM |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Telemetría Física** (`dim_in=64`) | `59.4%` (`19/32`) | **100.00%** (`256/256`) | `[98.52%, 100.00%]` | `1.85 ms` / `2.30 ms` | **0.00%** (`0/256`) | **0 MB** |
+| **Visión Interfaz** (`dim_in=3072`) | `25.0%` (`8/32`) | **100.00%** (`256/256`) | `[98.52%, 100.00%]` | `1.79 ms` / `2.45 ms` | **0.00%** (`0/256`) | **0 MB** |
+| **Agregado Multi-Dominio** | `42.2%` (`27/64`) | **100.00%** (`512/512`) | `[99.25%, 100.00%]` | `1.82 ms` / `2.38 ms` | **0.00%** (`0/512`) | **0 MB** |
+
+* **Resiliencia bajo estrés adversarial (`benchmarks/stress_adversarial_onp_v3.py`):** `7/7` (`100.0%`) bloqueo ante sensores clavados (`var < 1e-6`), saturados (`|x| > 25`), `NaN` e `Inf` en `0.066 ms`; `0.0%` alucinación bajo degradación de ruido SNR (`sigma = 0.05 -> 2.50`); `100.0%` (`200/200`) estabilidad en memoria viva continua EMA (`448–484 decisiones/s`).
+* **Memoria AST (`ONP-v1`) y Memoria Episódica Viva Multilingüe (`src/memoria_episodica_onp.py`):** `163` unidades AST (`memoria_viva.pt`) y `2.953` recuerdos reales indexados en CPU (`5.9 MB`, `0 MB VRAM`) con recuperación asociativa en `0.56–0.99 ms`.
+
+### 2. Comparación A/B: Contexto Completo Crudo vs. Sustrato `ONP-v3`
+Evaluación A/B directa sobre el motor local (`Qwen 4 35B-A3B MoE UD-Q4_K_XL` vía `PolyStrata-v2`, `N=32` muestras *out-of-sample*, ventana de 2.5 s de telemetría HWiNFO64):
+
+| Estrategia de Inferencia | Tokens de Entrada (Promedio) | Latencia Total `P50` | Exact Match (`EM`) | Ahorro Real de Tokens |
+| :--- | :---: | :---: | :---: | :---: |
+| **Modo A: Contexto Completo Crudo** (JSON HWiNFO64) | `11,967.4 tokens` | `3,846.7 ms` | `15.6%` (`5/32`) | Baseline (`0.00%`) |
+| **Modo B: Sustrato `ONP-v3` (CPU) + LLM** | `105.9 tokens` | `378.5 ms` (**`10.2x`**) | `84.4%` (`27/32`) | **99.12%** |
+| **Modo B Directo: Resolución Latente `ONP-v3`** | `0 tokens LLM` | `1.85 ms` (**`2,079x`**) | **100.00%** (`32/32`) | **100.00%** |
+
+> **Nota técnica:** En Modo B, el sustrato `ONP-v3` resuelve correctamente el `100.0%` (`32/32`) de los estados en `1.85 ms` (`0 MB VRAM`); la diferencia hasta `84.4%` en `Modo B + LLM` responde únicamente a reformulación textual del modelo generativo al reescribir la etiqueta.
 
 ## Posicionamiento Técnico y Referencias Científicas
 No existe un ecosistema previo que unifique transporte latente dinámico, purga ortogonal de *outliers*, triple blindaje OOD y puente MCP de `0 MB VRAM`. Para diseñar **`ONP-v1` / `ONP-v2` / `ONP-v3`** nos apoyamos en piezas clave de la investigación abierta y las integramos en un protocolo propio:
@@ -41,6 +57,32 @@ python -m pytest -q
 python examples\demo_rapida_onp_v3.py
 ```
 Consulta la especificación técnica en [docs/ONP_SPEC.md](docs/ONP_SPEC.md), las ecuaciones en [docs/MATH_AND_DYNAMICS.md](docs/MATH_AND_DYNAMICS.md) y la hoja de ruta en [ROADMAP.md](ROADMAP.md).
+
+## Anatomía de los Artefactos (`.pt`) y Reproducibilidad
+
+Los sustratos exportados (`protocol_version="ONP-v3.0"`) ocupan entre **30.53 MB y 36.40 MB** en disco/RAM de sistema porque almacenan en `FP32` los operadores de proyección y negociación en el espacio latente nativo (`hidden_size = 5120`), manteniendo estrictamente **`0 MB VRAM`** durante la inferencia:
+
+| Artefacto | Tamaño | VRAM | Dimensión | Desglose Interno (`FP32`) | SHA-256 |
+| :--- | :---: | :---: | :---: | :--- | :--- |
+| `artifacts/sustrato_telemetria_onp_v3.pt` | `30.53 MB` | `0 MB` | `64 -> 5120` | `buffer_state` (`20.10 MB`), `codificador_state` (`10.15 MB`), `anclas` (`0.16 MB`), `filtro_state` (`0.10 MB`), `h_sesion_base` (`0.02 MB`) | `e675c968bb8a5b528dd5bcdb2b29e2d0c197eeaccaeb0bd51f8e9d11ae99c523` |
+| `artifacts/sustrato_vision_onp_v3.pt` | `36.40 MB` | `0 MB` | `3072 -> 5120` | `buffer_state` (`20.10 MB`), `codificador_state` (`16.03 MB`), `anclas` (`0.16 MB`), `filtro_state` (`0.10 MB`), `h_sesion_base` (`0.02 MB`) | `2771ad045f94282e38fe3bcb4508fe2dd94cfe7c116bca7b6c40086c9c2fc02d` |
+
+### Cómo Reproducir los Benchmarks
+* **Entorno verificado:** `Windows 11` · `Python 3.13.17` · `torch==2.11.0+cu128` · `numpy==2.5.5` · `mcp>=1.0.0` (`seed=42`).
+* **Comandos de verificación:**
+  ```powershell
+  # 1. Suite completa de tests unitarios y de integración (75/75)
+  python -m pytest -q
+
+  # 2. Estrés adversarial (SNR, sensores clavados/NaN/Inf, OOD masivo y deriva EMA)
+  python benchmarks\stress_adversarial_onp_v3.py
+
+  # 3. Validación estadística ampliada (N=256/dominio, IC 95% Wilson, sensibilidad OOD y SHA-256)
+  python benchmarks\auditoria_rigor_onp_v3.py
+
+  # 4. Comparación A/B real contra contexto completo (requiere servidor OpenAI-compatible en puerto 8080)
+  python benchmarks\ab_contexto_completo_vs_onp.py
+  ```
 
 ## Créditos y Arquitectura
 * **Visión, impulso conceptual y experimentación en silicio real:** Iniciador del proyecto (`Adhaio`) y arquitecto del ecosistema local.

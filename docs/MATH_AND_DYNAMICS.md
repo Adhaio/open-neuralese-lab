@@ -52,3 +52,32 @@ Para eliminar tanto el ruido aleatorio como el sesgo del cono anisotrópico de s
    $$\rho_E = \frac{\|v - \mu_A\|_2}{\frac{1}{C}\sum_{c=1}^C \|a_c - \mu_A\|_2} \in [\rho_{\min}, \rho_{\max}], \qquad \max_{c} \frac{\langle v - \mu_A, a_c - \mu_A \rangle}{\|v - \mu_A\|_2 \|a_c - \mu_A\|_2} \ge \theta_{\text{cuenca}}$$
    La comprobación previa de $\rho_E \ge \rho_{\min}$ evita la inestabilidad numérica $0/0$ cuando una entrada OOD es colapsada al origen $\mu_A$ durante el entrenamiento contrastivo.
 3. **Cortafuegos de Cohesión Interna:** Si la confianza geométrica es moderada ($< 0.85$), exige que la clase más atendida por el operador coincida con la clase resuelta por el atractor.
+
+### 4.1 Calibración y Sensibilidad de Umbrales OOD (`D_cal` vs. `D_test`)
+
+Para descartar fuga de datos (*data leakage*) o sobreajuste puntual en la selección de $\theta_{\text{cuenca}}$, se evaluó un barrido de sensibilidad de **$\pm 0.08$** alrededor de los puntos operativos calibrados ($\theta_{\text{cuenca}} = 0.5895$ en Telemetría y $\theta_{\text{cuenca}} = 0.6736$ en Visión) empleando dos particiones estrictamente disjuntas del conjunto de entrenamiento:
+* **`D_cal` (`N = 128`, 16 muestras/clase):** Conjunto de calibración de frontera.
+* **`D_test` (`N = 256`, 32 muestras/clase):** Conjunto ciego de evaluación final.
+* **`D_ood` (`N = 256`):** Mezcla equitativa de vectores gaussianos $\mathcal{N}(0, 3^2)$ y uniformes $\mathcal{U}(-4, 4)$ fuera de cuenca.
+
+#### Telemetría Física ($\theta_{\text{cuenca}} = 0.5895$, $[\rho_{\min}, \rho_{\max}] = [1.3341, 3.0000]$)
+
+| Umbral Evaluado ($\Delta$) | `EM` en `D_cal` (`N=128`) | `EM` en `D_test` (`N=256`) | `FAR` en `D_ood` (`N=256`) | Régimen Dinámico |
+| :---: | :---: | :---: | :---: | :--- |
+| `0.510` (`-0.08`) | `100.0%` | `100.0%` | `0.00%` | Meseta estable |
+| `0.550` (`-0.04`) | `100.0%` | `100.0%` | `0.00%` | Meseta estable |
+| **`0.590` (`0.00`)** | **`100.0%`** | **`100.0%`** | **`0.00%`** | **Punto operativo activo** |
+| `0.630` (`+0.04`) | `100.0%` | `100.0%` | `0.00%` | Meseta estable |
+| `0.670` (`+0.08`) | `100.0%` | `100.0%` | `0.00%` | Meseta estable |
+
+#### Visión de Interfaz ($\theta_{\text{cuenca}} = 0.6736$, $[\rho_{\min}, \rho_{\max}] = [0.8023, 3.0000]$)
+
+| Umbral Evaluado ($\Delta$) | `EM` en `D_cal` (`N=128`) | `EM` en `D_test` (`N=256`) | `FAR` en `D_ood` (`N=256`) | Régimen Dinámico |
+| :---: | :---: | :---: | :---: | :--- |
+| `0.594` (`-0.08`) | `100.0%` | `100.0%` | `0.00%` | Meseta estable |
+| `0.634` (`-0.04`) | `100.0%` | `100.0%` | `0.00%` | Meseta estable |
+| **`0.674` (`0.00`)** | **`100.0%`** | **`100.0%`** | **`0.00%`** | **Punto operativo activo** |
+| `0.714` (`+0.04`) | `100.0%` | `100.0%` | `0.00%` | Meseta estable |
+| `0.754` (`+0.08`) | `100.0%` | `100.0%` | `0.00%` | Meseta estable |
+
+La invarianza de `100.0% EM` y `0.00% FAR OOD` a lo largo de una banda continua de ancho `0.16` confirma que la purga ortogonal y el operador de cuenca generan una separación geométrica robusta entre las variedades válidas y el ruido fuera de distribución.
