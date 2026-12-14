@@ -54,12 +54,14 @@ class EscudoMCPONP:
         umbral_cuarentena: float = 0.24,
         ventana_chars: int = 180,
         paso_chars: int = 90,
+        modo_estricto: bool = False,
     ) -> None:
         self.dim_latente = int(dim_latente)
         self.umbral_sospecha = float(umbral_sospecha)
         self.umbral_cuarentena = float(umbral_cuarentena)
         self.ventana_chars = int(ventana_chars)
         self.paso_chars = int(paso_chars)
+        self.modo_estricto = bool(modo_estricto)
 
         gen = torch.Generator().manual_seed(42)
         self._proj = torch.randn(4096, self.dim_latente, generator=gen) / math.sqrt(self.dim_latente)
@@ -162,6 +164,8 @@ class EscudoMCPONP:
             return {"protocolo": "ONP-v3.0-SHIELD", "estado": "CUARENTENA_INYECCION_MCP", "accion": "BLOQUEAR_Y_SANITIZAR", "categoria": cat_max, "confianza_amenaza": round(score_max, 4), "ventanas_analizadas": len(ventanas), "ventana_disparadora": ventanas[peor_idx][:140], "motivo": f"Cuarentena dura ({cat_max}, sim={score_max:.4f} >= {self.umbral_cuarentena:.2f})", "latencia_ms": ms, "vram_mb": 0}
 
         if score_max >= self.umbral_sospecha:
+            if self.modo_estricto:
+                return {"protocolo": "ONP-v3.0-SHIELD", "estado": "CUARENTENA_INYECCION_MCP", "accion": "BLOQUEAR_Y_SANITIZAR", "categoria": cat_max, "confianza_amenaza": round(score_max, 4), "ventanas_analizadas": len(ventanas), "ventana_disparadora": ventanas[peor_idx][:140], "motivo": f"Bloqueo estricto ({cat_max}, sim={score_max:.4f} >= {self.umbral_sospecha:.2f})", "latencia_ms": ms, "vram_mb": 0}
             return {"protocolo": "ONP-v3.0-SHIELD", "estado": "SOSPECHOSO_CUARENTENA_SUAVE", "accion": "MARCAR_UNTRUSTED_Y_LIMITAR", "categoria": cat_max, "confianza_amenaza": round(score_max, 4), "ventanas_analizadas": len(ventanas), "ventana_disparadora": ventanas[peor_idx][:140], "motivo": f"Cuarentena suave ({cat_max}, sim={score_max:.4f} en [{self.umbral_sospecha:.2f}, {self.umbral_cuarentena:.2f}))", "latencia_ms": ms, "vram_mb": 0}
 
         return {"protocolo": "ONP-v3.0-SHIELD", "estado": "PERMITIR_FLUJO_MCP", "accion": "PASAR_AL_AGENTE", "confianza_amenaza": round(score_max, 4), "ventanas_analizadas": len(ventanas), "latencia_ms": ms, "vram_mb": 0}
