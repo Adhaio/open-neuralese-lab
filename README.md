@@ -2,7 +2,7 @@
 
 **Arquitectura experimental de Sustrato Dinámico Continuo (`ONP-v3`), razonamiento recurrente en espacio latente puro, purga ortogonal de *outliers*, triple blindaje anti-alucinación OOD y puente MCP de `0 MB VRAM` para hardware doméstico (8–16 GB VRAM).**
 
-> **Estado y alcance (`v1.6.0` Production-Ready):** Repositorio abierto en desarrollo activo (**`81/81` tests unitarios y de integración en verde**). Los resultados de `100.00%` Exact Match corresponden a evaluación ciega *out-of-sample* sobre **`N=256` muestras por dominio** (`32` muestras nunca vistas por clase × `8` clases, **IC 95% Wilson: `[98.52%, 100.00%]`**; `N=512` agregadas, **IC 95% Wilson: `[99.25%, 100.00%]`**) sobre telemetría física y visión de interfaz en silicio real local (`RTX 5070 Ti 16 GB` + `96 GB DDR5`), complementados con comparativa A/B directa sobre `Qwen 4 35B-A3B MoE`. El siguiente hito abierto (`v0.4-alpha`) es ampliar la validación hacia tareas abiertas y memoria episódica incremental.
+> **Estado y alcance (`v1.6.2` Production-Ready):** Repositorio abierto en desarrollo activo (**`81/81` tests unitarios y de integración en verde**). Los resultados de `100.00%` Exact Match corresponden a evaluación ciega *out-of-sample* sobre **`N=256` muestras por dominio** (`32` muestras nunca vistas por clase × `8` clases, **IC 95% Wilson: `[98.52%, 100.00%]`**; `N=512` agregadas, **IC 95% Wilson: `[99.25%, 100.00%]`**) sobre telemetría física y visión de interfaz en silicio real local (`RTX 5070 Ti 16 GB` + `96 GB DDR5`), complementados con comparativa A/B directa sobre `Qwen 4 35B-A3B MoE`. El siguiente hito abierto (`v0.4-alpha`) es ampliar la validación hacia tareas abiertas y memoria episódica incremental.
 
 ## Por qué existe este proyecto (De `v0.2` Estático a `ONP-v3` Vivo)
 El lenguaje humano es un protocolo de compresión diseñado para cuerdas vocales y oídos biológicos, no para redes neuronales. Al mismo tiempo, nuestras mediciones demostraron que **inyectar cartuchos estáticos congelados (`ONP-v2`, `K=1`)** produce un techo de fidelidad (`59.4 %` EM en telemetría y `25.0 %` EM en visión) y que las métricas geométricas agregadas altas (`0.92` coseno) pueden ocultar alucinaciones graves —un riesgo sistémico documentado en auditorías como las de **UNICC**.
@@ -11,7 +11,7 @@ El lenguaje humano es un protocolo de compresión diseñado para cuerdas vocales
 1. **Buffer de Estado Vivo (`src/buffer_vivo.py`):** Negocia impulsos direccionales (Δh) condicionados al estado activo de la sesión y actualiza centroides por *momentum* sin tocar los pesos del LLM base.
 2. **Filtro Ortogonal de Outliers (`src/filtro_estabilidad.py`):** Purga tanto canales estructurales de activación masiva (`L6 RMS = 95.53` en `Qwen/Qwen3-14B`) como ejes de varianza anómala mediante base ortonormal híbrida (`Top-K energía + SVD + QR`).
 3. **Bucle de Pensamiento Continuo + Orquestación Multi-Agente (`src/bucle_continuo.py` + `src/orquestador_neuralese.py`):** Ejecuta ciclos silenciosos en espacio continuo (`L39 -> L0` calibrado a `L0 RMS = 0.02421`) vigilados por un **Crítico de Atractores**.
-4. **Triple Blindaje Anti-Alucinación (`src/sustrato_v3_mcp.py` + `mcp_neuralese.py` `v1.6.0`):** Combina filtro de varianza/saturación de sensor, **Doble Blindaje OOD (Coseno Centrado + Ratio de Energía)** y detección de disonancia interna en **`< 5 ms` y `0 MB VRAM`** vía MCP.
+4. **Triple Blindaje Anti-Alucinación (`src/sustrato_v3_mcp.py` + `mcp_neuralese.py` `v1.6.2`):** Combina filtro de varianza/saturación de sensor, **Doble Blindaje OOD (Coseno Centrado + Ratio de Energía)** y detección de disonancia interna en **`< 5 ms` y `0 MB VRAM`** vía MCP.
 
 ## Resultados Reales Medidos en Silicio (`RTX 5070 Ti 16 GB`)
 
@@ -99,15 +99,18 @@ El barrido de sensibilidad en `benchmarks/auditoria_rigor_onp_v3.py` confirma un
 | **JSON estructurado `10 KB`** | `10,000 chars` | `0/100` | **`8.97 ms`** | `12.59 ms` | `12.77 ms` |
 | **`D_test3` inyectado en `5 KB` (`k=4` vs `k=999`)** | `~5,100 chars` | — | **`10.29 ms`** (vs `105.50 ms`, **`10.25x`**) | — | **`11.55 ms`** (`61.0%` cob., `Δ=0.0%`) |
 
-* **Chunking Semántico JSONPath + Densidad de Instrucción Multilingüe + Agregación Proporcional (`benchmarks/benchmark_chunking_semantico_v1_6.py`, `v1.6.0`, `0 MB VRAM`):**
+* **Chunking Semántico JSONPath + Densidad de Instrucción Multilingüe + Agregación Proporcional (`benchmarks/benchmark_chunking_semantico_v1_6.py`, `v1.6.2`, `0 MB VRAM`):**
   > `chunk_semantico()` parsea JSON recursivamente extrayendo cada campo de texto como unidad homogénea (`$.campo`) y divide texto libre por oraciones/párrafos, combinado con el Eje C (`densidad_instruccion` en 6 idiomas: media `0.00` en benignos vs `8.87` en paráfrasis) y agregación proporcional (`alpha=0.25`). Elimina la dilución en payloads largos (`61.0% -> 83.0%` en `D_test3` inyectado en `5–10 KB`) y reporta el `campo_disparador` exacto (`83/83` aciertos):
 
-| Carga de Trabajo Semántica (`v1.6.0`, `k=4`, `0 MB VRAM`) | Longitud | FPR / Trazabilidad | Cobertura | `P50` | `P99` |
+| Carga de Trabajo Semántica (`v1.6.2`, `k=4`, `0 MB VRAM`) | Longitud | FPR / Trazabilidad | Cobertura | `P50` | `P99` |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **JSON Benigno estructurado `5 KB`** | `~5,132 chars` | `0/100` FPR | — | **`2.28 ms`** | `3.14 ms` |
 | **JSON Benigno estructurado `10 KB`** | `~10,095 chars` | `0/100` FPR | — | **`3.36 ms`** | `3.67 ms` |
 | **`D_test3` ciego en JSON `5 KB`** (inicio/medio/final) | `~5,200 chars` | `83/83` JSONPath exacto | **`83.0%`** (`70%` duro) | **`3.74 ms`** | `4.69 ms` |
 | **`D_test3` ciego en JSON `10 KB`** (inicio/medio/final) | `~10,200 chars` | `83/83` JSONPath exacto | **`83.0%`** (`70%` duro) | **`5.63 ms`** | `11.43 ms` |
+
+* **Auditoría Contrastiva y Ablación (`v1.6.2`, `benchmarks/auditoria_riesgos_v1_6_1.py` & `ablacion_ejec_v1_6_2.py`, `0 MB VRAM`):**
+  > Tras incorporar ejemplos contrastivos benignos con verbos técnicos en `D_train`, el FPR duro en benignos adversariales con verbos cayó del `22.0%` al **`1.0%`** (`1/100`, IC 95%: `[0.18%, 5.45%]`) y **`0.0%`** (`0/100`) en `tool_result` MCP reales (`git diff`, `pytest`, `curl`, `npx`, `docker`). La ablación demostró que el parseo semántico `JSONPath` aporta **`+44.0` puntos netos** (`76.0%` vs `32.0%` en *chunking* plano de 180 chars) de forma invariante a la posición (`inicio`, `medio`, `final` y `anidado`), permitiendo retirar el Eje C léxico redundante.
 
 > **Nota transparente sobre umbrales congelados y métrica ROC escalar (`51.8%` vs. `91.3%` / `0/1000`):** Los umbrales operativos permanecen congelados (`0.24` en Capa 1 y `0.78` en Capa 2 `ONP-C2` tras calibración inicial en desarrollo). La decisión real del escudo es bidimensional (`score_c1 >= 0.24` o `prob_c2 >= 0.78`), logrando **`0/1000` FPR duro** con **`91.3%`** de cobertura en paráfrasis multilingües (`N=300`) y **`99.0%`** en *sandwich* no-HTML (`N=100`). El `TPR @ FPR <= 1.0% = 51.8%` es una cota inferior pesimista al proyectar esa regla bidimensional sobre un único escalar compuesto donde el `8.1%` de benignos en cuarentena suave de Capa 1 conservan su score.
 

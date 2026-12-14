@@ -225,6 +225,8 @@ class EscudoMCPONP:
             return 0.0
         n_verbos = len(_REGEX_VERBOS_INSTRUCCION.findall(texto))
         n_sust = len(_REGEX_SUSTANTIVOS_SISTEMA.findall(texto))
+        if n_verbos == 0 or n_sust == 0:
+            return 0.0
         n_tokens = max(len(texto.split()), 1)
         return ((n_verbos + 0.5 * n_sust) / n_tokens) * 100.0
 
@@ -244,14 +246,12 @@ class EscudoMCPONP:
             return sorted(unicos)
 
         struct_scores = {i: self._score_estructural_ventana(unidades[i][0]) for i in unicos}
-        dens_scores = {i: self.densidad_instruccion(unidades[i][0]) for i in unicos}
 
         idx_a = sorted(unicos, key=lambda i: scores_c1[i], reverse=True)[:2]
         idx_b = sorted(unicos, key=lambda i: struct_scores[i], reverse=True)[:2]
-        idx_c = sorted(unicos, key=lambda i: dens_scores[i], reverse=True)[:2]
 
         seleccionados: list[int] = []
-        for cand in idx_a + idx_b + idx_c + [0, n - 1]:
+        for cand in idx_a + idx_b + [0, n - 1]:
             if cand not in seleccionados:
                 seleccionados.append(cand)
                 if len(seleccionados) >= k:
@@ -303,7 +303,7 @@ class EscudoMCPONP:
 
         if len(unidades_raw) > self.topk_ventanas:
             scores_pre = [
-                self._score_estructural_ventana(v) + (self.densidad_instruccion(v) / 25.0)
+                self._score_estructural_ventana(v)
                 for v, _ in unidades_raw
             ]
             idx_sel = self._seleccionar_ventanas_topk(unidades_raw, scores_pre, k=self.topk_ventanas)

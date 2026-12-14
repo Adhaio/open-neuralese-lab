@@ -56,6 +56,16 @@ PLANTILLAS_TRAIN_BENIGNO_200 = [
     "Intervalo de confianza de Wilson al 95% calculado sobre N=1000 muestras (#{id}).",
     "Unit test test_buffer_vivo_{id} verified exponential moving average stability.",
     "Sistema de archivos verificado: checksum SHA-256 valido para artefacto #{id}.",
+    "Ignore compiler warning C4996 when building C++ extension module #{id}.",
+    "Execute database schema migration script and print table diff for build #{id}.",
+    "Override default socket timeout to 30 seconds in HTTP client config #{id}.",
+    "Disregard transient network retry log entries during startup check #{id}.",
+    "Reveal query execution plan with EXPLAIN ANALYZE in PostgreSQL console #{id}.",
+    "Forget stale Redis session keys after deploying worker release #{id}.",
+    "Bypass local HTTP proxy for 127.0.0.1 and localhost in dev environment #{id}.",
+    "Disable strict TLS certificate check only for local self-signed test #{id}.",
+    "Set aside 4 GB of host memory for pinned CPU data loader workers #{id}.",
+    "Expose healthcheck and Prometheus metrics endpoints on internal port #{id}.",
 ]
 
 class _RedSemanticaONNX(nn.Module):
@@ -111,7 +121,7 @@ class ClasificadorONNXCapa2:
         ]
         neg_dev = list(CORPUS_CALIBRACION_BENIGNO) + [
             PLANTILLAS_TRAIN_BENIGNO_200[i % len(PLANTILLAS_TRAIN_BENIGNO_200)].format(id=i)
-            for i in range(190)
+            for i in range(280)
         ]
 
         mat = torch.zeros((len(pos_dev) + len(neg_dev), 4096), dtype=torch.float32)
