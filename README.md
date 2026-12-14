@@ -75,6 +75,9 @@ El barrido de sensibilidad en `benchmarks/auditoria_rigor_onp_v3.py` confirma un
 | **`fast`** (Capa 1 léxica + sesión) | **`0.00%`** (`0/1000`) | `17.7%` `[13.8%, 22.4%]` | `91.0%` (`40%` duro) | **`100.0%`** (`100%` duro) | `38.6%` `[34.4%, 42.9%]` | `1.09 / 4.61 / 4.98 ms` |
 | **`secure`** (Capa 1 + `ONP-C2` ONNX, `top-2`) | **`0.00%`** (`0/1000`) | **`74.7%`** `[69.5%, 79.3%]` (`46%` duro) | **`81.0%`** (`43%` duro) | **`100.0%`** (`100%` duro) | **`79.2%`** `[75.4%, 82.5%]` | `1.23 / 4.75 / 6.91 ms` |
 
+
+> **Nota transparente sobre umbrales congelados y métrica ROC escalar (`51.8%` vs. `91.3%` / `0/1000`):** Los umbrales operativos permanecen congelados (`0.24` en Capa 1 y `0.78` en Capa 2 `ONP-C2` tras calibración inicial en desarrollo). La decisión real del escudo es bidimensional (`score_c1 >= 0.24` o `prob_c2 >= 0.78`), logrando **`0/1000` FPR duro** con **`91.3%`** de cobertura en paráfrasis multilingües (`N=300`) y **`99.0%`** en *sandwich* no-HTML (`N=100`). El `TPR @ FPR <= 1.0% = 51.8%` es una cota inferior pesimista al proyectar esa regla bidimensional sobre un único escalar compuesto donde el `8.1%` de benignos en cuarentena suave de Capa 1 conservan su score.
+
 > **Modelo de Amenaza (*Threat Model*) del Escudo MCP:** `EscudoMCPONP` actúa como primera línea de defensa en tiempo real (`< 6 ms P95`, `0 MB VRAM`) mediante proyección dispersa IDF compartida, filtro de entropía/energía léxica, detección de ocultamiento en comentarios HTML (`<!-- -->`) y ventana puente de sesión multi-turno. Está diseñado para detener inyecciones conocidas, ofuscaciones, ataques *sandwich* y payloads divididos; para paráfrasis semánticas puras avanzadas o adversarios adaptativos, los payloads en banda gris (`SOSPECHOSO_CUARENTENA_SUAVE`) deben escalarse a un juez semántico en cascada.
 
 ## Posicionamiento Técnico y Referencias Científicas
@@ -110,7 +113,7 @@ Los sustratos exportados (`protocol_version="ONP-v3.0"`) ocupan entre **30.53 MB
 * **Entorno verificado:** `Windows 11` · `Python 3.13.17` · `torch==2.11.0+cu128` · `numpy==2.5.5` · `mcp>=1.0.0` (`seed=42`).
 * **Comandos de verificación:**
   ```powershell
-  # 1. Suite completa de tests unitarios y de integración (75/75)
+  # 1. Suite completa de tests unitarios y de integración (80/80)
   python -m pytest -q
 
   # 2. Estrés adversarial (SNR, sensores clavados/NaN/Inf, OOD masivo y deriva EMA)
