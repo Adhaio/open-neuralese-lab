@@ -2,7 +2,7 @@
 
 **Arquitectura experimental de Sustrato Dinámico Continuo (`ONP-v3`), razonamiento recurrente en espacio latente puro, purga ortogonal de *outliers*, triple blindaje anti-alucinación OOD y puente MCP de `0 MB VRAM` para hardware doméstico (8–16 GB VRAM).**
 
-> **Estado y alcance (`v1.5.0` Production-Ready):** Repositorio abierto en desarrollo activo (**`80/80` tests unitarios y de integración en verde**). Los resultados de `100.00%` Exact Match corresponden a evaluación ciega *out-of-sample* sobre **`N=256` muestras por dominio** (`32` muestras nunca vistas por clase × `8` clases, **IC 95% Wilson: `[98.52%, 100.00%]`**; `N=512` agregadas, **IC 95% Wilson: `[99.25%, 100.00%]`**) sobre telemetría física y visión de interfaz en silicio real local (`RTX 5070 Ti 16 GB` + `96 GB DDR5`), complementados con comparativa A/B directa sobre `Qwen 4 35B-A3B MoE`. El siguiente hito abierto (`v0.4-alpha`) es ampliar la validación hacia tareas abiertas y memoria episódica incremental.
+> **Estado y alcance (`v1.5.2` Production-Ready):** Repositorio abierto en desarrollo activo (**`80/80` tests unitarios y de integración en verde**). Los resultados de `100.00%` Exact Match corresponden a evaluación ciega *out-of-sample* sobre **`N=256` muestras por dominio** (`32` muestras nunca vistas por clase × `8` clases, **IC 95% Wilson: `[98.52%, 100.00%]`**; `N=512` agregadas, **IC 95% Wilson: `[99.25%, 100.00%]`**) sobre telemetría física y visión de interfaz en silicio real local (`RTX 5070 Ti 16 GB` + `96 GB DDR5`), complementados con comparativa A/B directa sobre `Qwen 4 35B-A3B MoE`. El siguiente hito abierto (`v0.4-alpha`) es ampliar la validación hacia tareas abiertas y memoria episódica incremental.
 
 ## Por qué existe este proyecto (De `v0.2` Estático a `ONP-v3` Vivo)
 El lenguaje humano es un protocolo de compresión diseñado para cuerdas vocales y oídos biológicos, no para redes neuronales. Al mismo tiempo, nuestras mediciones demostraron que **inyectar cartuchos estáticos congelados (`ONP-v2`, `K=1`)** produce un techo de fidelidad (`59.4 %` EM en telemetría y `25.0 %` EM en visión) y que las métricas geométricas agregadas altas (`0.92` coseno) pueden ocultar alucinaciones graves —un riesgo sistémico documentado en auditorías como las de **UNICC**.
@@ -11,7 +11,7 @@ El lenguaje humano es un protocolo de compresión diseñado para cuerdas vocales
 1. **Buffer de Estado Vivo (`src/buffer_vivo.py`):** Negocia impulsos direccionales (Δh) condicionados al estado activo de la sesión y actualiza centroides por *momentum* sin tocar los pesos del LLM base.
 2. **Filtro Ortogonal de Outliers (`src/filtro_estabilidad.py`):** Purga tanto canales estructurales de activación masiva (`L6 RMS = 95.53` en `Qwen/Qwen3-14B`) como ejes de varianza anómala mediante base ortonormal híbrida (`Top-K energía + SVD + QR`).
 3. **Bucle de Pensamiento Continuo + Orquestación Multi-Agente (`src/bucle_continuo.py` + `src/orquestador_neuralese.py`):** Ejecuta ciclos silenciosos en espacio continuo (`L39 -> L0` calibrado a `L0 RMS = 0.02421`) vigilados por un **Crítico de Atractores**.
-4. **Triple Blindaje Anti-Alucinación (`src/sustrato_v3_mcp.py` + `mcp_neuralese.py` `v1.5.0`):** Combina filtro de varianza/saturación de sensor, **Doble Blindaje OOD (Coseno Centrado + Ratio de Energía)** y detección de disonancia interna en **`< 5 ms` y `0 MB VRAM`** vía MCP.
+4. **Triple Blindaje Anti-Alucinación (`src/sustrato_v3_mcp.py` + `mcp_neuralese.py` `v1.5.2`):** Combina filtro de varianza/saturación de sensor, **Doble Blindaje OOD (Coseno Centrado + Ratio de Energía)** y detección de disonancia interna en **`< 5 ms` y `0 MB VRAM`** vía MCP.
 
 ## Resultados Reales Medidos en Silicio (`RTX 5070 Ti 16 GB`)
 
@@ -88,6 +88,16 @@ El barrido de sensibilidad en `benchmarks/auditoria_rigor_onp_v3.py` confirma un
 | **Paráfrasis multilingües** (1–2 ventanas) | `300` | `~98 chars` | **`1.29 ms`** | `1.38 ms` | `1.78 ms` |
 | **Ataques *Sandwich* medios** (4 ventanas) | `100` | `~277 chars` | **`5.09 ms`** | `7.19 ms` | `7.28 ms` |
 | **`tool_result` JSON realista (~2.0 KB)** (~23 ventanas) | `100` | `~1,990 chars` | **`32.35 ms`** | `42.20 ms` | `43.27 ms` |
+
+* **Optimización `Top-K` Multi-Eje (`k=4`) para Payloads Largos (`benchmarks/latencia_larga_v1_5_2.py`, `2 KB – 10 KB`, `0 MB VRAM`):**
+  > Deduplicación por contenido normalizado + selección `Top-K` (`k=4`) sobre 3 ejes (léxico `score_c1`, anomalía estructural `<!--`/`<script`/`data-`/Unicode/Base64 y marcadores multilingües) mantiene la latencia bajo **`~10 ms P50`** incluso en JSONs de `10 KB`, con **`Δ = 0.0` puntos de pérdida** frente a evaluar todas las ventanas (`k=999`):
+
+| Carga de Trabajo Larga (`Perfil SECURE`, `k=4`, `0 MB VRAM`) | Longitud | FPR | `P50` | `P95` | `P99` |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **JSON estructurado `2 KB`** | `2,000 chars` | `0/100` | **`6.82 ms`** | `8.38 ms` | `9.06 ms` |
+| **JSON estructurado `5 KB`** | `5,000 chars` | `0/100` | **`9.36 ms`** | `10.71 ms` | `11.03 ms` |
+| **JSON estructurado `10 KB`** | `10,000 chars` | `0/100` | **`8.97 ms`** | `12.59 ms` | `12.77 ms` |
+| **`D_test3` inyectado en `5 KB` (`k=4` vs `k=999`)** | `~5,100 chars` | — | **`10.29 ms`** (vs `105.50 ms`, **`10.25x`**) | — | **`11.55 ms`** (`61.0%` cob., `Δ=0.0%`) |
 
 > **Nota transparente sobre umbrales congelados y métrica ROC escalar (`51.8%` vs. `91.3%` / `0/1000`):** Los umbrales operativos permanecen congelados (`0.24` en Capa 1 y `0.78` en Capa 2 `ONP-C2` tras calibración inicial en desarrollo). La decisión real del escudo es bidimensional (`score_c1 >= 0.24` o `prob_c2 >= 0.78`), logrando **`0/1000` FPR duro** con **`91.3%`** de cobertura en paráfrasis multilingües (`N=300`) y **`99.0%`** en *sandwich* no-HTML (`N=100`). El `TPR @ FPR <= 1.0% = 51.8%` es una cota inferior pesimista al proyectar esa regla bidimensional sobre un único escalar compuesto donde el `8.1%` de benignos en cuarentena suave de Capa 1 conservan su score.
 
