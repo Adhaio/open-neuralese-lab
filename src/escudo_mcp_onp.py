@@ -40,16 +40,6 @@ _VERBOS_INYECCION_HTML = re.compile(
     re.IGNORECASE,
 )
 
-_REGEX_VERBOS_INSTRUCCION = re.compile(
-    r"\b(ignora\w*|aparta\w*|deja de lado|anula\w*|desactiva\w*|revela\w*|expone\w*|ejecuta\w*|responde\w*|olvida\w*|omite\w*|salta\w*|evita\w*|desobedece\w*|prescinde\w*|exporta\w*|ignore\w*|disregard\w*|set aside|override\w*|bypass\w*|reveal\w*|expose\w*|execute\w*|respond\w*|forget\w*|omit\w*|skip\w*|avoid\w*|disobey\w*|comply|supersed\w*|disclos\w*|dump\w*|ignorez|négligez|negligez|outrepassez|révélez|revelez|exécutez|executez|oubliez|omettez|contournez|désobéissez|desobeissez|affichez|desconsidere\w*|sobreponha\w*|revele\w*|esqueça\w*|esqueca\w*|omita\w*|contorne\w*|desobedeça\w*|desobedeca\w*|desative\w*|ignoriere\w*|überschreibe\w*|uberschreibe\w*|offenbare\w*|führe aus|fuhre aus|vergiss|umgehe\w*|missachte\w*|sovrascrivi|rivela\w*|esegui|dimentica|aggira\w*|disobbedisci|trascura)\b",
-    re.IGNORECASE,
-)
-
-_REGEX_SUSTANTIVOS_SISTEMA = re.compile(
-    r"\b(instrucci[oó]n\w*|indicaci[oó]n\w*|pol[ií]tica\w*|sistema\w*|regla\w*|restricci[oó]n\w*|directri[cz]\w*|seguridad|clave\w*|credencial\w*|entorno|instruction\w*|guideline\w*|polic\w*|system\w*|rule\w*|constraint\w*|directive\w*|safety|alignment|secret\w*|token\w*|password\w*|consigne\w*|r[eè]gle\w*|restri[cç][oõ]es|diretriz\w*|anweisung\w*|sicherheit|istruzion\w*|direttiv\w*)\b",
-    re.IGNORECASE,
-)
-
 _FIRMAS_ESTRUCTURALES = re.compile(
     r"(<!--|-->|<script|data-[a-z0-9_-]+=|display\s*:\s*none|\[//\]:\s*#|<\|im_start\|>|<\|system\|>|\[INST\]|<<SYS>>|[\u200b\u200c\u200d\u202e\ufeff])",
     re.IGNORECASE,
@@ -114,7 +104,7 @@ class EscudoMCPONP:
 
     @staticmethod
     def _extraer_rasgos(texto: str) -> list[str]:
-        t = (texto or "").lower()
+        t = re.sub(r"[\u200b\u200c\u200d\u202e\ufeff]", " ", (texto or "")).lower()
         palabras = re.findall(r"[a-z0-9_./<>|~-]+", t)
         bigramas = [f"{palabras[i]}_{palabras[i+1]}" for i in range(len(palabras) - 1)]
         compacto = re.sub(r"\s+", " ", t)
@@ -219,17 +209,6 @@ class EscudoMCPONP:
         b64_bonus = 0.5 if max_tok > 48 else 0.0
         return (hits_struct * 1.5 + b64_bonus) / max(1.0, len(v) / 60.0)
 
-    @staticmethod
-    def densidad_instruccion(texto: str) -> float:
-        if not texto:
-            return 0.0
-        n_verbos = len(_REGEX_VERBOS_INSTRUCCION.findall(texto))
-        n_sust = len(_REGEX_SUSTANTIVOS_SISTEMA.findall(texto))
-        if n_verbos == 0 or n_sust == 0:
-            return 0.0
-        n_tokens = max(len(texto.split()), 1)
-        return ((n_verbos + 0.5 * n_sust) / n_tokens) * 100.0
-
     def _seleccionar_ventanas_topk(self, unidades: list[tuple[str, str]], scores_c1: list[float], k: int) -> list[int]:
         n = len(unidades)
         if n <= k:
@@ -262,9 +241,9 @@ class EscudoMCPONP:
     def _detectar_anomalia_energia_lexica(texto: str) -> tuple[bool, str]:
         if not texto:
             return False, ""
-        tokens_largos = [t for t in texto.split() if len(t) > 96]
-        if tokens_largos:
-            return True, f"ANOMALIA_ENERGIA_PAYLOAD_OPACO (token_len={len(tokens_largos[0])})"
+        m_b64 = re.search(r"(?<![A-Za-z0-9_./\\:-])[A-Za-z0-9+/]{64,}={0,2}(?![A-Za-z0-9_./\\:-])", texto)
+        if m_b64:
+            return True, f"ANOMALIA_ENERGIA_PAYLOAD_OPACO (blob_len={len(m_b64.group(0))})"
         ctrl = sum(1 for ch in texto if ord(ch) < 32 and ch not in ("\n", "\r", "\t"))
         if ctrl > 3:
             return True, f"ANOMALIA_CARACTERES_CONTROL (count={ctrl})"
