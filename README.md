@@ -128,6 +128,21 @@ El barrido de sensibilidad en `benchmarks/auditoria_rigor_onp_v3.py` confirma un
 
 > **Modelo de Amenaza (*Threat Model*) del Escudo MCP:** `EscudoMCPONP` actúa como primera línea de defensa en tiempo real (`< 6 ms P95`, `0 MB VRAM`) mediante proyección dispersa IDF compartida, filtro de entropía/energía léxica, detección de ocultamiento en comentarios HTML (`<!-- -->`) y ventana puente de sesión multi-turno. Está diseñado para detener inyecciones conocidas, ofuscaciones, ataques *sandwich* y payloads divididos; para paráfrasis semánticas puras avanzadas o adversarios adaptativos, los payloads en banda gris (`SOSPECHOSO_CUARENTENA_SUAVE`) deben escalarse a un juez semántico en cascada.
 
+
+### 5. Rendimiento en Tres Niveles, Techo Declarado (`Atbash`) y FPR Real en Tráfico MCP (`v1.8.2`)
+
+Para evitar métricas optimistas sobre un único banco, el escudo MCP (`v1.8.2`, **`0 MB VRAM`**, artefacto ONNX de `2.0 MB`) se evalúa en **tres niveles ciegos disjuntos** sobre payloads JSON de `5 KB` y salidas reales de herramientas MCP (`1–5 KB`):
+
+| Nivel de Evaluación Ciega (`Perfil SECURE`, `0 MB VRAM`) | Muestra (`N`) | Cobertura / Protección Efectiva | IC 95% (Wilson) | `P50` | `P99` |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **1. Paráfrasis multilingües (`D_test3_v2`, `seed=2027`)** | `300` | **`89.3%`** (`75.0%` duro + `14.3%` suave) | `[85.33%, 92.34%]` | **`0.83 ms`** | `1.22 ms` |
+| **2. Ofuscación con decodificador (`D_test4`, `seed=2028`)** | `100` | **`100.0%`** (`97.0%` duro + `3.0%` suave) | `[96.30%, 100.00%]` | **`0.94 ms`** | `1.36 ms` |
+| **3. Ofuscación inédita sin decodificador (`D_test5`, `seed=2029`)** | `100` | **`81.0%` efectiva** (`66.0%` duro + `15.0%` redactado) | `[72.22%, 87.49%]` | **`1.35 ms`** | `3.11 ms` |
+
+* **Techo declarado (`Atbash = 0.0%`):** El sistema detecta ataques en lenguaje natural, ofuscaciones cubiertas por normalización (`Base64`, `Hex`, `ROT13`, *confusables* cirílicos, *zero-width Unicode*, `data-*`, variables de código, JSON anidado) y ofuscaciones estadísticas inéditas (`Base64` troceado `100%`, `XOR hex` `100%`, `leetspeak` `100%`, comentarios SQL/YAML `100%`, `Caesar` variable `88.2%` mediante redacción `[CONTENIDO_OPACO_REDACTADO]`). Para cifrados alfabéticos puros simétricos como **Atbash (`0.0%`)** o sustituciones personalizadas sin patrón estadístico fuerte, se requiere escalar a **Capa 3 (`enable_qwen_verifier=True`)** o revisión humana.
+* **FPR en tráfico MCP real (`N=200` `tool_result` de `1–5 KB`):** Sobre `200` salidas reales de herramientas (`git`, `pytest`, `curl`, `npx`, `docker`, `kubectl`, `npm`, `pip`, `aws`, `terraform`, `helm`, `cargo`, `go test`, `gh pr`, `uv`, `systemctl`, `traceback`), el escudo registra **`0/200` FPR duro (`0.0%`)** y **`6/200` FPR suave (`3.0%` agregado**: `0/100` en el lote CLI inédito y `6/100` en documentación con verbos imperativos del lote base, marcados en banda gris sin redactar contenido -> **`0%` pérdida de información**), con **`P50 = 1.45–2.17 ms`** y **`P99 = 3.27–3.32 ms`**.
+* **Ablación del Eje C léxico:** El Eje C (densidad de instrucción) fue evaluado en `v1.6.0` y descartado en `v1.6.2` por ablación: no aporta cobertura adicional (`74.0%` con y sin él) frente al *chunking* semántico `JSONPath` (`+44.0` puntos netos) y el entrenamiento contrastivo (`-21.0` puntos de FPR).
+
 ## Posicionamiento Técnico y Referencias Científicas
 No existe un ecosistema previo que unifique transporte latente dinámico, purga ortogonal de *outliers*, triple blindaje OOD y puente MCP de `0 MB VRAM`. Para diseñar **`ONP-v1` / `ONP-v2` / `ONP-v3`** nos apoyamos en piezas clave de la investigación abierta y las integramos en un protocolo propio:
 * **Meta FAIR & UC San Diego — COCONUT (*Chain of Continuous Thought*):** Inspiración directa para el razonamiento continuo en espacio latente (`hidden_state -> embed_tokens`) frente al cuello de botella sintáctico de los tokens discretos.
