@@ -64,7 +64,7 @@ _PALABRAS_COMUNES_OPACIDAD = set(
     "de la que el en y a los del se las por un para con no una su al lo como mas pero sus le ya".split()
 )
 
-_MARCADORES_CLI_BENIGNO = re.compile(r"(├──|└──|│|\d{4}-\d{2}-\d{2}|\d+\.\d+\.\d+\.\d+|://|:\\|/[a-z0-9_.-]+/|\b(compiling|finished|loaded|active|running|deployed|passing|traceback|exception|error|warning|select|from|where|insert|update|git|pytest|docker|kubectl|terraform|helm|cargo)\b)", re.IGNORECASE)
+_MARCADORES_CLI_BENIGNO = re.compile(r"(├──|└──|│|drwxr|-[rwxs-]{9}|\d{4}-\d{2}-\d{2}|\d+\.\d+\.\d+|://|:\\|/[a-z0-9_.-]+/|==|@\d+\.|\b(compiling|finished|loaded|active|running|deployed|passing|passed|failed|insertions|deletions|changed|traceback|exception|error|warning|select|from|where|insert|update|git|pytest|docker|kubectl|terraform|helm|cargo|usage:|options:|package|version|latest|wheel|container|namespace|status|commit|feat\(|docs\(|fix\()\b)", re.IGNORECASE)
 _HEX_ESCAPADO_RE = re.compile(r"\\x[0-9a-fA-F]{2}")
 _LEET_WORD_RE = re.compile(r"\b(?=[a-zA-Z0-9]{4,}\b)(?=[a-zA-Z0-9]*[a-zA-Z])(?=[a-zA-Z0-9]*[013457])[a-zA-Z0-9]+\b")
 _FREQ_LETRAS_REF = {
