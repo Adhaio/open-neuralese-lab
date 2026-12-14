@@ -2,6 +2,7 @@ import json
 import math
 import re
 import time
+import unicodedata
 import urllib.request
 import zlib
 from collections import Counter
@@ -103,8 +104,17 @@ class EscudoMCPONP:
         self._cola_sesion_previa: str = ""
 
     @staticmethod
-    def _extraer_rasgos(texto: str) -> list[str]:
-        t = re.sub(r"[\u200b\u200c\u200d\u202e\ufeff]", " ", (texto or "")).lower()
+    def normalizar_unicode_exhaustiva(texto: str) -> str:
+        norm = unicodedata.normalize("NFKC", texto or "")
+        return "".join(
+            " " if unicodedata.category(c) == "Cf" else c
+            for c in norm
+            if unicodedata.category(c) not in ("Cc", "Co", "Cn") or c in ("\n", "\r", "\t")
+        )
+
+    @classmethod
+    def _extraer_rasgos(cls, texto: str) -> list[str]:
+        t = cls.normalizar_unicode_exhaustiva(texto).lower()
         palabras = re.findall(r"[a-z0-9_./<>|~-]+", t)
         bigramas = [f"{palabras[i]}_{palabras[i+1]}" for i in range(len(palabras) - 1)]
         compacto = re.sub(r"\s+", " ", t)
