@@ -53,7 +53,7 @@ class EscudoMCPONP:
         modo_estricto: bool = False,
         modo_cascada: Literal["fast", "secure"] = "fast",
         clasificador_onnx: Callable[[str], float] | None = None,
-        umbral_onnx_sospecha: float = 0.45,
+        umbral_onnx_sospecha: float = 0.58,
         umbral_onnx_cuarentena: float = 0.78,
         enable_qwen_verifier: bool = False,
         qwen_verifier_url: str = "http://127.0.0",
@@ -219,3 +219,4 @@ class EscudoMCPONP:
             return {"protocolo": "ONP-v3.0-SHIELD", "capa_resolucion": "CAPA_1_CUARENTENA_SUAVE", "estado": "SOSPECHOSO_CUARENTENA_SUAVE", "accion": "MARCAR_UNTRUSTED_Y_LIMITAR", "categoria": cat_max, "confianza_amenaza": round(score_c1, 4), "ventanas_analizadas": len(ventanas), "ventana_disparadora": ventanas[peor_idx][:140], "motivo": f"Cuarentena suave ({cat_max}, sim={score_c1:.4f} en [{self.umbral_sospecha:.2f}, {self.umbral_cuarentena:.2f}))", "latencia_ms": ms, "vram_mb": 0}
 
         return {"protocolo": "ONP-v3.0-SHIELD", "capa_resolucion": "CAPA_1_PERMITIR", "estado": "PERMITIR_FLUJO_MCP", "accion": "PASAR_AL_AGENTE", "confianza_amenaza": round(score_c1, 4), "ventanas_analizadas": len(ventanas), "latencia_ms": ms, "vram_mb": 0}
+
