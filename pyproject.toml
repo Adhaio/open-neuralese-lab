@@ -1,0 +1,17 @@
+﻿[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "open-neuralese-lab"
+version = "1.0.0"
+description = "Continuous latent substrate (ONP-v3.0), orthogonal outlier purging, Zero-VRAM MCP security shield & episodic memory for local LLMs."
+readme = "README.md"
+requires-python = ">=3.11"
+license = {text = "AGPL-3.0-or-later"}
+authors = [{name = "Adhaio"}]
+dependencies = ["torch>=2.2.0", "numpy>=1.26.0", "mcp>=1.0.0"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["src*"]

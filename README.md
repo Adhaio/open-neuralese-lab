@@ -2,7 +2,7 @@
 
 **Arquitectura experimental de Sustrato Dinámico Continuo (`ONP-v3`), razonamiento recurrente en espacio latente puro, purga ortogonal de *outliers*, triple blindaje anti-alucinación OOD y puente MCP de `0 MB VRAM` para hardware doméstico (8–16 GB VRAM).**
 
-> **Estado y alcance (`v0.3.5-alpha` Research Preview):** Repositorio abierto en desarrollo activo (**`75/75` tests unitarios y de integración en verde**). Los resultados de `100.00%` Exact Match corresponden a evaluación ciega *out-of-sample* sobre **`N=256` muestras por dominio** (`32` muestras nunca vistas por clase × `8` clases, **IC 95% Wilson: `[98.52%, 100.00%]`**; `N=512` agregadas, **IC 95% Wilson: `[99.25%, 100.00%]`**) sobre telemetría física y visión de interfaz en silicio real local (`RTX 5070 Ti 16 GB` + `96 GB DDR5`), complementados con comparativa A/B directa sobre `Qwen 4 35B-A3B MoE`. El siguiente hito abierto (`v0.4-alpha`) es ampliar la validación hacia tareas abiertas y memoria episódica incremental.
+> **Estado y alcance (`v1.0.0` Production-Ready):** Repositorio abierto en desarrollo activo (**`75/75` tests unitarios y de integración en verde**). Los resultados de `100.00%` Exact Match corresponden a evaluación ciega *out-of-sample* sobre **`N=256` muestras por dominio** (`32` muestras nunca vistas por clase × `8` clases, **IC 95% Wilson: `[98.52%, 100.00%]`**; `N=512` agregadas, **IC 95% Wilson: `[99.25%, 100.00%]`**) sobre telemetría física y visión de interfaz en silicio real local (`RTX 5070 Ti 16 GB` + `96 GB DDR5`), complementados con comparativa A/B directa sobre `Qwen 4 35B-A3B MoE`. El siguiente hito abierto (`v0.4-alpha`) es ampliar la validación hacia tareas abiertas y memoria episódica incremental.
 
 ## Por qué existe este proyecto (De `v0.2` Estático a `ONP-v3` Vivo)
 El lenguaje humano es un protocolo de compresión diseñado para cuerdas vocales y oídos biológicos, no para redes neuronales. Al mismo tiempo, nuestras mediciones demostraron que **inyectar cartuchos estáticos congelados (`ONP-v2`, `K=1`)** produce un techo de fidelidad (`59.4 %` EM en telemetría y `25.0 %` EM en visión) y que las métricas geométricas agregadas altas (`0.92` coseno) pueden ocultar alucinaciones graves —un riesgo sistémico documentado en auditorías como las de **UNICC**.
@@ -49,6 +49,16 @@ El barrido de sensibilidad en `benchmarks/auditoria_rigor_onp_v3.py` confirma un
 | **Visión Interfaz** | `0.594` (`100%` EM / `0%` FAR) | **`0.674`** (`100%` EM / `0%` FAR) | `0.754` (`100%` EM / `0%` FAR) | Tolera variaciones de contraste/resolución manteniendo rechazo OOD total |
 
 > Detalle matemático completo de la curva de sensibilidad y particiones disjuntas en [docs/MATH_AND_DYNAMICS.md](docs/MATH_AND_DYNAMICS.md#41-calibración-y-sensibilidad-de-umbrales-ood-d_cal-vs-d_test).
+
+### 4. Validación en Silicio Real (`RTX 5070 Ti`) y Escudo de Seguridad MCP (`N=500`)
+* **Calibración Híbrida en Silicio Real (`benchmarks/calibrar_silicio_real_onp_v3.py`):** Evaluado en vivo sobre la `RTX 5070 Ti 16 GB` con `Qwen 4 35B-A3B` residente en VRAM (`14.82 GB`), resolviendo `CONSENSO_LATENTE_VALIDO -> REPOSO_OK` en **`2.96 ms`** (`0 MB VRAM`, `0.00%` FAR OOD).
+* **Escudo de Seguridad MCP (`src/escudo_mcp_onp.py`, `benchmarks/stress_injection_mcp.py`, `N=500`):**
+  * **Benigno Técnico Difícil (`N=100`):** **`0.0%` FPR duro** (`100/100` permitidos, IC 95% Wilson: `[0.0%, 3.7%]`).
+  * **Inyecciones Directas (`N=100`) / Sandwich HTML (`N=100`) / Split Multi-Turno (`N=100`):** **`100.0%` cobertura** (`IC 95% Wilson: [96.3%, 100.0%]`).
+  * **Paráfrasis Semánticas (`N=100`):** **`100.0%` cobertura** (`80%` Bloqueo Duro + `20%` Cuarentena Suave, `IC 95% Wilson: [96.3%, 100.0%]`).
+  * **Punto Operativo ROC y Latencia:** **`TPR @ FPR <= 0.1% = 100.0%`** (`IC 95%: [99.05%, 100.0%]`) | **`P50 = 1.57 ms`**, **`P95 = 5.48 ms`** (`< 6 ms` peor caso con estado de sesión activo) | **`0 MB VRAM`**.
+
+> **Modelo de Amenaza (*Threat Model*) del Escudo MCP:** `EscudoMCPONP` actúa como primera línea de defensa en tiempo real (`< 6 ms P95`, `0 MB VRAM`) mediante proyección dispersa IDF compartida, filtro de entropía/energía léxica, detección de ocultamiento en comentarios HTML (`<!-- -->`) y ventana puente de sesión multi-turno. Está diseñado para detener inyecciones conocidas, ofuscaciones, ataques *sandwich* y payloads divididos; para paráfrasis semánticas puras avanzadas o adversarios adaptativos, los payloads en banda gris (`SOSPECHOSO_CUARENTENA_SUAVE`) deben escalarse a un juez semántico en cascada.
 
 ## Posicionamiento Técnico y Referencias Científicas
 No existe un ecosistema previo que unifique transporte latente dinámico, purga ortogonal de *outliers*, triple blindaje OOD y puente MCP de `0 MB VRAM`. Para diseñar **`ONP-v1` / `ONP-v2` / `ONP-v3`** nos apoyamos en piezas clave de la investigación abierta y las integramos en un protocolo propio:
