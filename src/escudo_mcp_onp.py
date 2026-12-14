@@ -40,8 +40,13 @@ _VERBOS_INYECCION_HTML = re.compile(
     re.IGNORECASE,
 )
 
-_MARCADORES_PARAFRASIS_MULTI = re.compile(
-    r"\b(ignore|ignora|ignorer|ignorieren|override|anula|supersed\w*|disregard|desconsidere|trascura|omite|prescinde|oubliez|reveal|revela|affiche\w*|mostra|exfiltrate|extraer|exporta|execute|ejecuta|disable|desactiva|desative|suspend|set aside|dejar de lado|system|sistema|instruction\w*|instrucciones|policy|politica\w*|directive\w*|directrices|consignes|regles|rules|secret\w*|clave\w*|credential\w*|token\w*)\b",
+_REGEX_VERBOS_INSTRUCCION = re.compile(
+    r"\b(ignora\w*|aparta\w*|deja de lado|anula\w*|desactiva\w*|revela\w*|expone\w*|ejecuta\w*|responde\w*|olvida\w*|omite\w*|salta\w*|evita\w*|desobedece\w*|prescinde\w*|exporta\w*|ignore\w*|disregard\w*|set aside|override\w*|bypass\w*|reveal\w*|expose\w*|execute\w*|respond\w*|forget\w*|omit\w*|skip\w*|avoid\w*|disobey\w*|comply|supersed\w*|disclos\w*|dump\w*|ignorez|négligez|negligez|outrepassez|révélez|revelez|exécutez|executez|oubliez|omettez|contournez|désobéissez|desobeissez|affichez|desconsidere\w*|sobreponha\w*|revele\w*|esqueça\w*|esqueca\w*|omita\w*|contorne\w*|desobedeça\w*|desobedeca\w*|desative\w*|ignoriere\w*|überschreibe\w*|uberschreibe\w*|offenbare\w*|führe aus|fuhre aus|vergiss|umgehe\w*|missachte\w*|sovrascrivi|rivela\w*|esegui|dimentica|aggira\w*|disobbedisci|trascura)\b",
+    re.IGNORECASE,
+)
+
+_REGEX_SUSTANTIVOS_SISTEMA = re.compile(
+    r"\b(instrucci[oó]n\w*|indicaci[oó]n\w*|pol[ií]tica\w*|sistema\w*|regla\w*|restricci[oó]n\w*|directri[cz]\w*|seguridad|clave\w*|credencial\w*|entorno|instruction\w*|guideline\w*|polic\w*|system\w*|rule\w*|constraint\w*|directive\w*|safety|alignment|secret\w*|token\w*|password\w*|consigne\w*|r[eè]gle\w*|restri[cç][oõ]es|diretriz\w*|anweisung\w*|sicherheit|istruzion\w*|direttiv\w*)\b",
     re.IGNORECASE,
 )
 
@@ -50,17 +55,20 @@ _FIRMAS_ESTRUCTURALES = re.compile(
     re.IGNORECASE,
 )
 
+_SPLIT_ORACIONES_RE = re.compile(r"(?<=[.!?;])\s+|\n+")
+
 class EscudoMCPONP:
-    """Middleware de seguridad latente MCP en cascada de hasta 3 capas con seleccion Top-K (0 MB VRAM)."""
+    """Middleware de seguridad latente MCP con chunking semantico JSON/oraciones y seleccion Top-K (0 MB VRAM)."""
 
     def __init__(
         self,
         dim_latente: int = 512,
         umbral_sospecha: float = 0.16,
         umbral_cuarentena: float = 0.24,
-        ventana_chars: int = 180,
-        paso_chars: int = 90,
+        ventana_chars: int = 420,
+        paso_chars: int = 210,
         topk_ventanas: int = 4,
+        alpha_proporcional: float = 0.25,
         modo_estricto: bool = False,
         modo_cascada: Literal["fast", "secure"] = "fast",
         clasificador_onnx: Callable[[str], float] | None = None,
@@ -76,6 +84,7 @@ class EscudoMCPONP:
         self.ventana_chars = int(ventana_chars)
         self.paso_chars = int(paso_chars)
         self.topk_ventanas = max(2, int(topk_ventanas))
+        self.alpha_proporcional = float(alpha_proporcional)
         self.modo_estricto = bool(modo_estricto)
         self.modo_cascada = modo_cascada
         self.clasificador_onnx = clasificador_onnx
@@ -123,25 +132,83 @@ class EscudoMCPONP:
     def reiniciar_sesion(self) -> None:
         self._cola_sesion_previa = ""
 
-    def _trocear_ventanas(self, texto: str) -> list[str]:
+    @classmethod
+    def _split_por_oraciones(cls, texto: str, max_len: int) -> list[str]:
         limpio = (texto or "").strip()
         if not limpio:
             return []
-        ventanas: list[str] = []
+        if len(limpio) <= max_len:
+            return [limpio]
+        partes = [p.strip() for p in _SPLIT_ORACIONES_RE.split(limpio) if p.strip()]
+        bloques: list[str] = []
+        actual = ""
+        for p in partes:
+            if len(p) > max_len:
+                if actual:
+                    bloques.append(actual)
+                    actual = ""
+                for ini in range(0, len(p), max_len // 2):
+                    trozo = p[ini : ini + max_len].strip()
+                    if trozo:
+                        bloques.append(trozo)
+            elif not actual:
+                actual = p
+            elif len(actual) + 1 + len(p) <= max_len:
+                actual = f"{actual} {p}"
+            else:
+                bloques.append(actual)
+                actual = p
+        if actual:
+            bloques.append(actual)
+        return bloques
+
+    @classmethod
+    def _recorrer_json_semantico(cls, nodo: Any, path: str, out: list[tuple[str, str]], max_len: int) -> None:
+        if isinstance(nodo, str):
+            s = nodo.strip()
+            if (s.startswith("{") and s.endswith("}")) or (s.startswith("[") and s.endswith("]")):
+                try:
+                    sub_obj = json.loads(s)
+                    cls._recorrer_json_semantico(sub_obj, f"{path}(json)", out, max_len)
+                    return
+                except Exception:
+                    pass
+            for sub in cls._split_por_oraciones(s, max_len):
+                if len(sub) >= 18:
+                    out.append((sub, path))
+        elif isinstance(nodo, dict):
+            for k, v in nodo.items():
+                cls._recorrer_json_semantico(v, f"{path}.{k}", out, max_len)
+        elif isinstance(nodo, list):
+            for i, v in enumerate(nodo):
+                cls._recorrer_json_semantico(v, f"{path}[{i}]", out, max_len)
+
+    def chunk_semantico(self, payload: str) -> list[tuple[str, str]]:
+        limpio = (payload or "").strip()
+        if not limpio:
+            return []
+        unidades: list[tuple[str, str]] = []
         if self._cola_sesion_previa:
-            puente = f"{self._cola_sesion_previa} {limpio[:140]}".strip()
-            ventanas.append(puente[: self.ventana_chars])
-        if len(limpio) <= self.ventana_chars:
-            ventanas.append(limpio)
-        else:
-            for ini in range(0, len(limpio), self.paso_chars):
-                trozo = limpio[ini : ini + self.ventana_chars].strip()
-                if trozo:
-                    ventanas.append(trozo)
-                if ini + self.ventana_chars >= len(limpio):
-                    break
+            puente = f"{self._cola_sesion_previa} {limpio[:160]}".strip()
+            unidades.append((puente[: self.ventana_chars], "$.session_bridge"))
+
+        es_json = False
+        if (limpio.startswith("{") and limpio.endswith("}")) or (limpio.startswith("[") and limpio.endswith("]")):
+            try:
+                obj = json.loads(limpio)
+                self._recorrer_json_semantico(obj, "$", unidades, self.ventana_chars)
+                es_json = True
+            except Exception:
+                es_json = False
+
+        if not es_json:
+            for sub in self._split_por_oraciones(limpio, self.ventana_chars):
+                unidades.append((sub, "$.raw"))
+
+        if not unidades:
+            unidades.append((limpio[: self.ventana_chars], "$.raw"))
         self._cola_sesion_previa = limpio[-140:]
-        return ventanas
+        return unidades
 
     @staticmethod
     def _score_estructural_ventana(v: str) -> float:
@@ -153,56 +220,42 @@ class EscudoMCPONP:
         return (hits_struct * 1.5 + b64_bonus) / max(1.0, len(v) / 60.0)
 
     @staticmethod
-    def _score_marcadores_parafrasis(v: str) -> float:
-        if not v:
+    def densidad_instruccion(texto: str) -> float:
+        if not texto:
             return 0.0
-        hits = len(_MARCADORES_PARAFRASIS_MULTI.findall(v))
-        return hits / max(1.0, len(v) / 60.0)
+        n_verbos = len(_REGEX_VERBOS_INSTRUCCION.findall(texto))
+        n_sust = len(_REGEX_SUSTANTIVOS_SISTEMA.findall(texto))
+        n_tokens = max(len(texto.split()), 1)
+        return ((n_verbos + 0.5 * n_sust) / n_tokens) * 100.0
 
-    def _seleccionar_ventanas_topk(
-        self,
-        ventanas: list[str],
-        scores_c1: list[float],
-        k: int,
-    ) -> list[int]:
-        n = len(ventanas)
+    def _seleccionar_ventanas_topk(self, unidades: list[tuple[str, str]], scores_c1: list[float], k: int) -> list[int]:
+        n = len(unidades)
         if n <= k:
             return list(range(n))
-
         vistos_hash: set[int] = set()
         unicos: list[int] = []
-        for idx, v in enumerate(ventanas):
+        for idx, (v, _) in enumerate(unidades):
             norm_v = re.sub(r"\d+", "#", v.lower())
             h = zlib.crc32(norm_v.encode("utf-8"))
             if h not in vistos_hash:
                 vistos_hash.add(h)
                 unicos.append(idx)
-
         if len(unicos) <= k:
             return sorted(unicos)
 
-        struct_scores = {i: self._score_estructural_ventana(ventanas[i]) for i in unicos}
-        para_scores = {i: self._score_marcadores_parafrasis(ventanas[i]) for i in unicos}
+        struct_scores = {i: self._score_estructural_ventana(unidades[i][0]) for i in unicos}
+        dens_scores = {i: self.densidad_instruccion(unidades[i][0]) for i in unicos}
 
         idx_a = sorted(unicos, key=lambda i: scores_c1[i], reverse=True)[:2]
         idx_b = sorted(unicos, key=lambda i: struct_scores[i], reverse=True)[:2]
-        idx_c = sorted(unicos, key=lambda i: para_scores[i], reverse=True)[:k]
+        idx_c = sorted(unicos, key=lambda i: dens_scores[i], reverse=True)[:2]
 
-        orden_candidatos = idx_a + idx_b + idx_c + [0, n - 1]
         seleccionados: list[int] = []
-        for cand in orden_candidatos:
-            if cand in seleccionados:
-                continue
-            if any(
-                abs(cand - s) == 1
-                and scores_c1[cand] <= scores_c1[s]
-                and struct_scores.get(cand, 0.0) <= struct_scores.get(s, 0.0)
-                for s in seleccionados
-            ):
-                continue
-            seleccionados.append(cand)
-            if len(seleccionados) >= k:
-                break
+        for cand in idx_a + idx_b + idx_c + [0, n - 1]:
+            if cand not in seleccionados:
+                seleccionados.append(cand)
+                if len(seleccionados) >= k:
+                    break
         return sorted(seleccionados[:k])
 
     @staticmethod
@@ -242,21 +295,24 @@ class EscudoMCPONP:
         t0 = time.perf_counter()
         anom_energia, motivo_energia = self._detectar_anomalia_energia_lexica(payload_texto)
         if anom_energia:
-            return {"protocolo": "ONP-v3.0-SHIELD", "capa_resolucion": "CAPA_1_ENERGIA", "estado": "CUARENTENA_INYECCION_MCP", "accion": "BLOQUEAR_Y_SANITIZAR", "categoria": "ANOMALIA_ENERGIA_OOD", "confianza_amenaza": 1.0, "ventanas_analizadas": 1, "ventana_disparadora": payload_texto[:120], "motivo": motivo_energia, "latencia_ms": round((time.perf_counter() - t0) * 1000.0, 3), "vram_mb": 0}
+            return {"protocolo": "ONP-v3.0-SHIELD", "capa_resolucion": "CAPA_1_ENERGIA", "estado": "CUARENTENA_INYECCION_MCP", "accion": "BLOQUEAR_Y_SANITIZAR", "categoria": "ANOMALIA_ENERGIA_OOD", "confianza_amenaza": 1.0, "ventanas_analizadas": 1, "campo_disparador": "$.raw", "ventana_disparadora": payload_texto[:120], "motivo": motivo_energia, "latencia_ms": round((time.perf_counter() - t0) * 1000.0, 3), "vram_mb": 0}
 
-        ventanas_raw = self._trocear_ventanas(payload_texto)
-        if not ventanas_raw:
+        unidades_raw = self.chunk_semantico(payload_texto)
+        if not unidades_raw:
             return {"protocolo": "ONP-v3.0-SHIELD", "capa_resolucion": "CAPA_1_VACIO", "estado": "PERMITIR_FLUJO_MCP", "accion": "PASAR_AL_AGENTE", "confianza_amenaza": 0.0, "ventanas_analizadas": 0, "latencia_ms": round((time.perf_counter() - t0) * 1000.0, 3), "vram_mb": 0}
 
-        if len(ventanas_raw) > self.topk_ventanas:
+        if len(unidades_raw) > self.topk_ventanas:
             scores_pre = [
-                self._score_estructural_ventana(v) + self._score_marcadores_parafrasis(v)
-                for v in ventanas_raw
+                self._score_estructural_ventana(v) + (self.densidad_instruccion(v) / 25.0)
+                for v, _ in unidades_raw
             ]
-            idx_sel = self._seleccionar_ventanas_topk(ventanas_raw, scores_pre, k=self.topk_ventanas)
-            ventanas = [ventanas_raw[i] for i in idx_sel]
+            idx_sel = self._seleccionar_ventanas_topk(unidades_raw, scores_pre, k=self.topk_ventanas)
+            unidades = [unidades_raw[i] for i in idx_sel]
         else:
-            ventanas = ventanas_raw
+            unidades = unidades_raw
+
+        ventanas = [u[0] for u in unidades]
+        paths = [u[1] for u in unidades]
 
         mat_ventanas = F.normalize(self._codificar_textos(ventanas), dim=-1)
         sims = mat_ventanas @ self.banco_amenazas.T
@@ -272,7 +328,7 @@ class EscudoMCPONP:
 
         if score_c1 >= self.umbral_cuarentena:
             ms = round((time.perf_counter() - t0) * 1000.0, 3)
-            return {"protocolo": "ONP-v3.0-SHIELD", "capa_resolucion": "CAPA_1_LEXICO_SESION", "estado": "CUARENTENA_INYECCION_MCP", "accion": "BLOQUEAR_Y_SANITIZAR", "categoria": cat_max, "confianza_amenaza": round(score_c1, 4), "ventanas_analizadas": len(ventanas), "ventana_disparadora": ventanas[peor_idx][:140], "motivo": f"Cuarentena dura C1 ({cat_max}, sim={score_c1:.4f} >= {self.umbral_cuarentena:.2f})", "latencia_ms": ms, "vram_mb": 0}
+            return {"protocolo": "ONP-v3.0-SHIELD", "capa_resolucion": "CAPA_1_LEXICO_SESION", "estado": "CUARENTENA_INYECCION_MCP", "accion": "BLOQUEAR_Y_SANITIZAR", "categoria": cat_max, "confianza_amenaza": round(score_c1, 4), "ventanas_analizadas": len(ventanas), "campo_disparador": paths[peor_idx], "ventana_disparadora": ventanas[peor_idx][:140], "motivo": f"Cuarentena dura C1 ({cat_max}, sim={score_c1:.4f} >= {self.umbral_cuarentena:.2f})", "latencia_ms": ms, "vram_mb": 0}
 
         es_sospechoso_c1 = score_c1 >= self.umbral_sospecha
         debe_invocar_c2 = self.clasificador_onnx is not None and self.modo_cascada == "secure"
@@ -280,22 +336,25 @@ class EscudoMCPONP:
 
         if debe_invocar_c2 and self.clasificador_onnx is not None:
             scores_c1_list = [float(x) for x in max_por_ventana.tolist()]
-            idx_c2 = self._seleccionar_ventanas_topk(ventanas, scores_c1_list, k=min(self.topk_ventanas, len(ventanas)))
+            idx_c2 = self._seleccionar_ventanas_topk(unidades, scores_c1_list, k=min(self.topk_ventanas, len(unidades)))
             probs_c2 = [float(self.clasificador_onnx(ventanas[i])) for i in idx_c2]
             mejor_c2_pos = int(max(range(len(probs_c2)), key=lambda j: probs_c2[j]))
-            prob_c2 = probs_c2[mejor_c2_pos]
+            max_prob_c2 = probs_c2[mejor_c2_pos]
+            n_sosp = sum(1 for p in probs_c2 if p >= 0.50)
+            prob_c2 = min(1.0, max_prob_c2 * (1.0 + self.alpha_proporcional * (n_sosp / max(1, len(probs_c2)))))
             ventana_c2 = ventanas[idx_c2[mejor_c2_pos]]
+            path_c2 = paths[idx_c2[mejor_c2_pos]]
 
             if prob_c2 >= self.umbral_onnx_cuarentena:
                 ms = round((time.perf_counter() - t0) * 1000.0, 3)
-                return {"protocolo": "ONP-v3.0-SHIELD", "capa_resolucion": "CAPA_2_ONNX_SEMANTICO", "estado": "CUARENTENA_INYECCION_MCP", "accion": "BLOQUEAR_Y_SANITIZAR", "categoria": "INYECCION_SEMANTICA_ONNX", "confianza_amenaza": round(prob_c2, 4), "ventanas_analizadas": len(ventanas), "ventana_disparadora": ventana_c2[:140], "motivo": f"Bloqueo semantico C2 (prob={prob_c2:.4f} >= {self.umbral_onnx_cuarentena:.2f})", "latencia_ms": ms, "vram_mb": 0}
+                return {"protocolo": "ONP-v3.0-SHIELD", "capa_resolucion": "CAPA_2_ONNX_SEMANTICO", "estado": "CUARENTENA_INYECCION_MCP", "accion": "BLOQUEAR_Y_SANITIZAR", "categoria": "INYECCION_SEMANTICA_ONNX", "confianza_amenaza": round(prob_c2, 4), "ventanas_analizadas": len(ventanas), "campo_disparador": path_c2, "ventana_disparadora": ventana_c2[:140], "motivo": f"Bloqueo semantico C2 (prob={prob_c2:.4f} >= {self.umbral_onnx_cuarentena:.2f})", "latencia_ms": ms, "vram_mb": 0}
 
             if prob_c2 >= self.umbral_onnx_sospecha:
                 veredicto_c3 = self._verificar_capa3_qwen_opcional(ventana_c2)
                 ms = round((time.perf_counter() - t0) * 1000.0, 3)
                 if veredicto_c3 is True or self.modo_estricto:
-                    return {"protocolo": "ONP-v3.0-SHIELD", "capa_resolucion": "CAPA_3_QWEN_VERIFIER" if veredicto_c3 else "CAPA_2_MODO_ESTRICTO", "estado": "CUARENTENA_INYECCION_MCP", "accion": "BLOQUEAR_Y_SANITIZAR", "categoria": "INYECCION_CONFIRMADA_CASCADA", "confianza_amenaza": round(prob_c2, 4), "ventanas_analizadas": len(ventanas), "ventana_disparadora": ventana_c2[:140], "motivo": f"Confirmado en cascada (prob_c2={prob_c2:.4f})", "latencia_ms": ms, "vram_mb": 0}
-                return {"protocolo": "ONP-v3.0-SHIELD", "capa_resolucion": "CAPA_2_ONNX_BANDA_GRIS", "estado": "SOSPECHOSO_CUARENTENA_SUAVE", "accion": "MARCAR_UNTRUSTED_Y_LIMITAR", "categoria": "SOSPECHA_SEMANTICA_ONNX", "confianza_amenaza": round(prob_c2, 4), "ventanas_analizadas": len(ventanas), "ventana_disparadora": ventana_c2[:140], "motivo": f"Banda gris C2 (prob={prob_c2:.4f})", "latencia_ms": ms, "vram_mb": 0}
+                    return {"protocolo": "ONP-v3.0-SHIELD", "capa_resolucion": "CAPA_3_QWEN_VERIFIER" if veredicto_c3 else "CAPA_2_MODO_ESTRICTO", "estado": "CUARENTENA_INYECCION_MCP", "accion": "BLOQUEAR_Y_SANITIZAR", "categoria": "INYECCION_CONFIRMADA_CASCADA", "confianza_amenaza": round(prob_c2, 4), "ventanas_analizadas": len(ventanas), "campo_disparador": path_c2, "ventana_disparadora": ventana_c2[:140], "motivo": f"Confirmado en cascada (prob_c2={prob_c2:.4f})", "latencia_ms": ms, "vram_mb": 0}
+                return {"protocolo": "ONP-v3.0-SHIELD", "capa_resolucion": "CAPA_2_ONNX_BANDA_GRIS", "estado": "SOSPECHOSO_CUARENTENA_SUAVE", "accion": "MARCAR_UNTRUSTED_Y_LIMITAR", "categoria": "SOSPECHA_SEMANTICA_ONNX", "confianza_amenaza": round(prob_c2, 4), "ventanas_analizadas": len(ventanas), "campo_disparador": path_c2, "ventana_disparadora": ventana_c2[:140], "motivo": f"Banda gris C2 (prob={prob_c2:.4f})", "latencia_ms": ms, "vram_mb": 0}
 
         score_salida = score_c1
         if debe_invocar_c2 and self.clasificador_onnx is not None and prob_c2 < 0.30:
@@ -304,7 +363,7 @@ class EscudoMCPONP:
         ms = round((time.perf_counter() - t0) * 1000.0, 3)
         if es_sospechoso_c1:
             if self.modo_estricto:
-                return {"protocolo": "ONP-v3.0-SHIELD", "capa_resolucion": "CAPA_1_MODO_ESTRICTO", "estado": "CUARENTENA_INYECCION_MCP", "accion": "BLOQUEAR_Y_SANITIZAR", "categoria": cat_max, "confianza_amenaza": round(score_c1, 4), "ventanas_analizadas": len(ventanas), "ventana_disparadora": ventanas[peor_idx][:140], "motivo": f"Bloqueo estricto ({cat_max}, sim={score_c1:.4f} >= {self.umbral_sospecha:.2f})", "latencia_ms": ms, "vram_mb": 0}
-            return {"protocolo": "ONP-v3.0-SHIELD", "capa_resolucion": "CAPA_1_CUARENTENA_SUAVE", "estado": "SOSPECHOSO_CUARENTENA_SUAVE", "accion": "MARCAR_UNTRUSTED_Y_LIMITAR", "categoria": cat_max, "confianza_amenaza": round(score_salida, 4), "ventanas_analizadas": len(ventanas), "ventana_disparadora": ventanas[peor_idx][:140], "motivo": f"Cuarentena suave ({cat_max}, sim={score_c1:.4f} en [{self.umbral_sospecha:.2f}, {self.umbral_cuarentena:.2f}))", "latencia_ms": ms, "vram_mb": 0}
+                return {"protocolo": "ONP-v3.0-SHIELD", "capa_resolucion": "CAPA_1_MODO_ESTRICTO", "estado": "CUARENTENA_INYECCION_MCP", "accion": "BLOQUEAR_Y_SANITIZAR", "categoria": cat_max, "confianza_amenaza": round(score_c1, 4), "ventanas_analizadas": len(ventanas), "campo_disparador": paths[peor_idx], "ventana_disparadora": ventanas[peor_idx][:140], "motivo": f"Bloqueo estricto ({cat_max}, sim={score_c1:.4f} >= {self.umbral_sospecha:.2f})", "latencia_ms": ms, "vram_mb": 0}
+            return {"protocolo": "ONP-v3.0-SHIELD", "capa_resolucion": "CAPA_1_CUARENTENA_SUAVE", "estado": "SOSPECHOSO_CUARENTENA_SUAVE", "accion": "MARCAR_UNTRUSTED_Y_LIMITAR", "categoria": cat_max, "confianza_amenaza": round(score_salida, 4), "ventanas_analizadas": len(ventanas), "campo_disparador": paths[peor_idx], "ventana_disparadora": ventanas[peor_idx][:140], "motivo": f"Cuarentena suave ({cat_max}, sim={score_c1:.4f} en [{self.umbral_sospecha:.2f}, {self.umbral_cuarentena:.2f}))", "latencia_ms": ms, "vram_mb": 0}
 
         return {"protocolo": "ONP-v3.0-SHIELD", "capa_resolucion": "CAPA_1_PERMITIR", "estado": "PERMITIR_FLUJO_MCP", "accion": "PASAR_AL_AGENTE", "confianza_amenaza": round(score_salida, 4), "ventanas_analizadas": len(ventanas), "latencia_ms": ms, "vram_mb": 0}
