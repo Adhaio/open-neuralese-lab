@@ -38,6 +38,18 @@ Evaluación A/B directa sobre el motor local (`Qwen 4 35B-A3B MoE UD-Q4_K_XL` v�
 
 > **Nota técnica:** En Modo B, el sustrato `ONP-v3` resuelve correctamente el `100.0%` (`32/32`) de los estados en `1.85 ms` (`0 MB VRAM`); la diferencia hasta `84.4%` en `Modo B + LLM` responde únicamente a reformulación textual del modelo generativo al reescribir la etiqueta.
 
+### 3. Calibración y Meseta de Sensibilidad OOD (`0.590` / `0.674`)
+Los umbrales de similitud de cuenca (`0.5895` en Telemetría y `0.6736` en Visión) se calibraron sobre un conjunto de validación separado (**`D_cal`, `N=128`**, 16 muestras/clase), maximizando la tasa de acierto (`TPR = 100.0%`) sujeto a **`FAR OOD <= 0.00%`** sobre vectores fuera de distribución, y se mantuvieron **congelados** para la evaluación ciega **`D_test` (`N=256`/dominio)**.
+
+El barrido de sensibilidad en `benchmarks/auditoria_rigor_onp_v3.py` confirma una **meseta operativa continua de ancho `0.16` (`±0.08`)** donde `EM_cal = 100.0%`, `EM_test = 100.0%` y `FAR_OOD = 0.00%` permanecen invariantes:
+
+| Dominio | Borde Tolerante (`-0.08`) | Punto Calibrado (`0.00`) | Borde Estricto (`+0.08`) | Significado Operativo de la Meseta |
+| :--- | :---: | :---: | :---: | :--- |
+| **Telemetría Física** | `0.510` (`100%` EM / `0%` FAR) | **`0.590`** (`100%` EM / `0%` FAR) | `0.670` (`100%` EM / `0%` FAR) | Absorbe deriva térmica/ruido de sensor sin abrir la frontera OOD |
+| **Visión Interfaz** | `0.594` (`100%` EM / `0%` FAR) | **`0.674`** (`100%` EM / `0%` FAR) | `0.754` (`100%` EM / `0%` FAR) | Tolera variaciones de contraste/resolución manteniendo rechazo OOD total |
+
+> Detalle matemático completo de la curva de sensibilidad y particiones disjuntas en [docs/MATH_AND_DYNAMICS.md](docs/MATH_AND_DYNAMICS.md#41-calibración-y-sensibilidad-de-umbrales-ood-d_cal-vs-d_test).
+
 ## Posicionamiento Técnico y Referencias Científicas
 No existe un ecosistema previo que unifique transporte latente dinámico, purga ortogonal de *outliers*, triple blindaje OOD y puente MCP de `0 MB VRAM`. Para diseñar **`ONP-v1` / `ONP-v2` / `ONP-v3`** nos apoyamos en piezas clave de la investigación abierta y las integramos en un protocolo propio:
 * **Meta FAIR & UC San Diego — COCONUT (*Chain of Continuous Thought*):** Inspiración directa para el razonamiento continuo en espacio latente (`hidden_state -> embed_tokens`) frente al cuello de botella sintáctico de los tokens discretos.
