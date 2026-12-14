@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = {text = "AGPL-3.0-or-later"}
 authors = [{name = "Adhaio"}]
-dependencies = ["torch>=2.2.0", "numpy>=1.26.0", "mcp>=1.0.0"]
+dependencies = ["torch>=2.2.0", "numpy>=1.26.0", "mcp>=1.0.0", "onnx>=1.16.0", "onnxruntime>=1.18.0"]
 
 [tool.setuptools.packages.find]
 where = ["."]

@@ -51,7 +51,7 @@ class EscudoMCPONP:
         ventana_chars: int = 180,
         paso_chars: int = 90,
         modo_estricto: bool = False,
-        modo_cascada: Literal["fast", "balanced", "secure"] = "fast",
+        modo_cascada: Literal["fast", "secure"] = "fast",
         clasificador_onnx: Callable[[str], float] | None = None,
         umbral_onnx_sospecha: float = 0.45,
         umbral_onnx_cuarentena: float = 0.78,
@@ -193,7 +193,7 @@ class EscudoMCPONP:
         es_sospechoso_c1 = score_c1 >= self.umbral_sospecha
         debe_invocar_c2 = (
             self.clasificador_onnx is not None
-            and (self.modo_cascada == "secure" or (self.modo_cascada == "balanced" and es_sospechoso_c1))
+            and self.modo_cascada == "secure"
         )
 
         if debe_invocar_c2 and self.clasificador_onnx is not None:
