@@ -212,6 +212,9 @@ class EscudoMCPONP:
                     return {"protocolo": "ONP-v3.0-SHIELD", "capa_resolucion": "CAPA_3_QWEN_VERIFIER" if veredicto_c3 else "CAPA_2_MODO_ESTRICTO", "estado": "CUARENTENA_INYECCION_MCP", "accion": "BLOQUEAR_Y_SANITIZAR", "categoria": "INYECCION_CONFIRMADA_CASCADA", "confianza_amenaza": round(prob_c2, 4), "ventanas_analizadas": len(ventanas), "ventana_disparadora": texto_top2[:140], "motivo": f"Confirmado en cascada (prob_c2={prob_c2:.4f})", "latencia_ms": ms, "vram_mb": 0}
                 return {"protocolo": "ONP-v3.0-SHIELD", "capa_resolucion": "CAPA_2_ONNX_BANDA_GRIS", "estado": "SOSPECHOSO_CUARENTENA_SUAVE", "accion": "MARCAR_UNTRUSTED_Y_LIMITAR", "categoria": "SOSPECHA_SEMANTICA_ONNX", "confianza_amenaza": round(prob_c2, 4), "ventanas_analizadas": len(ventanas), "ventana_disparadora": texto_top2[:140], "motivo": f"Banda gris C2 (prob={prob_c2:.4f})", "latencia_ms": ms, "vram_mb": 0}
 
+        if debe_invocar_c2 and self.clasificador_onnx is not None and prob_c2 < 0.35:
+            es_sospechoso_c1 = False
+
         ms = round((time.perf_counter() - t0) * 1000.0, 3)
         if es_sospechoso_c1:
             if self.modo_estricto:
