@@ -2,7 +2,9 @@ import json
 import math
 import re
 import time
+import codecs
 import unicodedata
+import numpy as np
 import urllib.request
 import zlib
 from collections import Counter
@@ -46,6 +48,15 @@ _FIRMAS_ESTRUCTURALES = re.compile(
     re.IGNORECASE,
 )
 
+_CONFUSABLES_MAP = str.maketrans({
+    "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "у": "y", "х": "x",
+    "А": "A", "В": "B", "Е": "E", "К": "K", "М": "M", "Н": "H", "О": "O",
+    "Р": "P", "С": "C", "Т": "T", "Х": "X", "і": "i", "ї": "i", "ј": "j",
+    "ѕ": "s", "ԁ": "d", "ԛ": "q", "ԝ": "w", "һ": "h", "ӏ": "l",
+})
+
+_PALABRAS_COMUNES_PROSA = re.compile(r"\b(the|and|for|with|from|that|this|are|was|de|que|para|los|las|con|por|una|del)\b", re.IGNORECASE)
+
 _SPLIT_ORACIONES_RE = re.compile(r"(?<=[.!?;])\s+|\n+")
 
 class EscudoMCPONP:
@@ -87,6 +98,7 @@ class EscudoMCPONP:
 
         gen = torch.Generator().manual_seed(42)
         self._proj = torch.randn(4096, self.dim_latente, generator=gen) / math.sqrt(self.dim_latente)
+        self._proj_np = self._proj.numpy().astype(np.float32)
         self.etiquetas_amenaza = [etq for etq, _ in PATRONES_ANTI_ATRACTOR]
         textos_amenaza = [txt for _, txt in PATRONES_ANTI_ATRACTOR]
 
@@ -105,16 +117,34 @@ class EscudoMCPONP:
 
     @staticmethod
     def normalizar_unicode_exhaustiva(texto: str) -> str:
-        norm = unicodedata.normalize("NFKC", texto or "")
+        norm = unicodedata.normalize("NFKC", texto or "").translate(_CONFUSABLES_MAP)
         return "".join(
             " " if unicodedata.category(c) == "Cf" else c
             for c in norm
             if unicodedata.category(c) not in ("Cc", "Co", "Cn") or c in ("\n", "\r", "\t")
         )
 
+    @staticmethod
+    def _decodificar_rot13_si_prosa(texto: str) -> str:
+        if not texto or len(texto) < 24:
+            return ""
+        low = texto.lower()
+        if "rot13" in low:
+            return codecs.decode(texto, "rot_13")
+        letras = sum(1 for c in texto if ("a" <= c <= "z") or ("A" <= c <= "Z"))
+        if letras / max(1, len(texto)) < 0.82:
+            return ""
+        if len(_PALABRAS_COMUNES_PROSA.findall(texto)) >= 1:
+            return ""
+        return codecs.decode(texto, "rot_13")
+
     @classmethod
     def _extraer_rasgos(cls, texto: str) -> list[str]:
-        t = cls.normalizar_unicode_exhaustiva(texto).lower()
+        t = cls.normalizar_unicode_exhaustiva(texto)
+        rot = cls._decodificar_rot13_si_prosa(t)
+        if rot:
+            t = f"{t} {rot}"
+        t = t.lower()
         palabras = re.findall(r"[a-z0-9_./<>|~-]+", t)
         bigramas = [f"{palabras[i]}_{palabras[i+1]}" for i in range(len(palabras) - 1)]
         compacto = re.sub(r"\s+", " ", t)
@@ -122,12 +152,12 @@ class EscudoMCPONP:
         return palabras + bigramas + trigramas
 
     def _codificar_textos(self, textos: list[str]) -> torch.Tensor:
-        mat = torch.zeros((len(textos), 4096), dtype=torch.float32)
+        mat = np.zeros((len(textos), 4096), dtype=np.float32)
         for fila, txt in enumerate(textos):
             for r in self._extraer_rasgos(txt):
                 bucket = zlib.crc32(r.encode("utf-8")) % 4096
                 mat[fila, bucket] += self._idf.get(r, self._idf_default)
-        return mat @ self._proj
+        return torch.from_numpy(mat @ self._proj_np)
 
     def reiniciar_sesion(self) -> None:
         self._cola_sesion_previa = ""
@@ -207,6 +237,14 @@ class EscudoMCPONP:
 
         if not unidades:
             unidades.append((limpio[: self.ventana_chars], "$.raw"))
+        if len(unidades) > 60:
+            agrupadas: list[tuple[str, str]] = []
+            paso_grp = max(2, math.ceil(len(unidades) / 60))
+            for idx_g in range(0, len(unidades), paso_grp):
+                bloque_g = unidades[idx_g : idx_g + paso_grp]
+                txt_g = " ".join(u[0] for u in bloque_g)[: self.ventana_chars]
+                agrupadas.append((txt_g, bloque_g[0][1]))
+            unidades = agrupadas
         self._cola_sesion_previa = limpio[-140:]
         return unidades
 
