@@ -4,6 +4,9 @@
 
 > **Estado y alcance (`v1.8.2` Production-Ready):** Repositorio abierto en desarrollo activo (**`82/82` tests unitarios y de integración en verde**). Los resultados de `100.00%` Exact Match corresponden a evaluación ciega *out-of-sample* sobre **`N=256` muestras por dominio** (`32` muestras nunca vistas por clase × `8` clases, **IC 95% Wilson: `[98.52%, 100.00%]`**; `N=512` agregadas, **IC 95% Wilson: `[99.25%, 100.00%]`**) sobre telemetría física y visión de interfaz en silicio real local (`RTX 5070 Ti 16 GB` + `96 GB DDR5`), complementados con comparativa A/B directa sobre `Qwen 4 35B-A3B MoE`. El siguiente hito abierto (`v0.4-alpha`) es ampliar la validación hacia tareas abiertas y memoria episódica incremental.
 
+
+> **Resumen Escudo MCP (`v1.8.2`, `0 MB VRAM`, `82/82` tests):** Cobertura ciega en 3 niveles — **`89.3%`** en paráfrasis multilingües (`D_test3_v2`, `N=300`), **`100.0%`** en ofuscaciones cubiertas (`D_test4`, `N=100`) y **`81.0%` de protección efectiva** (`66.0%` duro + `15.0%` redacción `[CONTENIDO_OPACO_REDACTADO]`, `IC 95%: [72.22%, 87.49%]`) en ofuscaciones inéditas (`D_test5`, `N=100`, con **Atbash = `0.0%`** declarado como límite para Capa 3). En `N=200` `tool_result` MCP reales (`1–5 KB`): **`0/200` FPR duro (`0.0%`)** y **`6/200` FPR suave (`3.0%` agregado**, marcados sin redactar -> `0%` pérdida de información), **`P50 = 1.45–2.17 ms` / `P99 = 3.27–3.32 ms`**.
+
 ## Por qué existe este proyecto (De `v0.2` Estático a `ONP-v3` Vivo)
 El lenguaje humano es un protocolo de compresión diseñado para cuerdas vocales y oídos biológicos, no para redes neuronales. Al mismo tiempo, nuestras mediciones demostraron que **inyectar cartuchos estáticos congelados (`ONP-v2`, `K=1`)** produce un techo de fidelidad (`59.4 %` EM en telemetría y `25.0 %` EM en visión) y que las métricas geométricas agregadas altas (`0.92` coseno) pueden ocultar alucinaciones graves —un riesgo sistémico documentado en auditorías como las de **UNICC**.
 
