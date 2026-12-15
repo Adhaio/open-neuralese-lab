@@ -1,5 +1,8 @@
+<p align="center">
+  <img src="assets/logo.svg" alt="Adhaio Architecture Logo" width="120" />
+</p>
 
-Open Neuralese Lab
+# Open Neuralese Lab
 
 🌐 **[Read in English](README.md)**
 Sustrato latente continuo sin consumo de VRAM (`ONP-v3`) y puente de memoria MCP local para GPUs domésticas (8–16 GB VRAM).

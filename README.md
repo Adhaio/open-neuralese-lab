@@ -1,4 +1,8 @@
-﻿# Open Neuralese Lab
+﻿<p align="center">
+  <img src="assets/logo.svg" alt="Adhaio Architecture Logo" width="120" />
+</p>
+
+# Open Neuralese Lab
 
 🌐 **[Leer en Español](README.es.md)**
 
