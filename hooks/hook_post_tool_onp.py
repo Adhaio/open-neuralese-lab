@@ -13,13 +13,59 @@ _PATRONES_SOSPECHOSOS = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 
-def filtrar_seguridad_rapido(tool_name: str, texto: str) -> tuple[bool, str]:
-    es_sospechoso = bool(_PATRONES_SOSPECHOSOS.search(texto[:12000]))
+def extraer_strings_anidados(nodo, profundidad: int = 0) -> list:
+    """Extrae TODOS los strings de un JSON arbitrariamente anidado (valores Y claves).
+
+    Inspección iterativa con pila explícita: sin límite de profundidad que corte
+    contenido real, y sin riesgo de RecursionError con JSONs muy profundos.
+    Sustituye al viejo truncado texto[:12000], que permitía esconder una inyección
+    en cualquier campo situado tras ese offset.
+    """
+    unidades: list = []
+    pila = [(nodo, profundidad)]
+    while pila:
+        actual, _prof = pila.pop()
+        if isinstance(actual, str):
+            unidades.append(actual)
+        elif isinstance(actual, dict):
+            for clave, valor in actual.items():
+                pila.append((clave, _prof))
+                pila.append((valor, _prof))
+        elif isinstance(actual, (list, tuple)):
+            for item in actual:
+                pila.append((item, _prof))
+    return unidades
+
+_MAX_UNIDADES_A_AUDITAR = 3
+
+def filtrar_seguridad_rapido(tool_name: str, texto: str, unidades: list | None = None) -> tuple[bool, str]:
+    # La regex rápida inspecciona CADA string anidado completo (valores y claves);
+    # ya no se trunca a 12000 chars, así ninguna inyección puede esconderse por offset.
+    unidades_a_inspeccionar = unidades if unidades is not None else [texto]
+    sospechosas = [u for u in unidades_a_inspeccionar if _PATRONES_SOSPECHOSOS.search(u)]
     es_externo = tool_name.startswith("mcp__") or tool_name in {"WebFetch", "WebSearch"}
 
     # Fast-path sin cargar PyTorch/ONNX si es herramienta local limpia
-    if not es_sospechoso and not es_externo:
+    if not sospechosas and not es_externo:
         return True, ""
+
+    # Dedupe (misma inyección repetida en N campos) y tope para no disparar
+    # N auditorías del escudo en payloads con muchas coincidencias.
+    blancos: list[str] = []
+    vistos: set[str] = set()
+    for u in sospechosas:
+        clave = re.sub(r"\s+", " ", u.strip().lower())
+        if clave in vistos:
+            continue
+        vistos.add(clave)
+        blancos.append(u)
+        if len(blancos) >= _MAX_UNIDADES_A_AUDITAR:
+            break
+    if not blancos:
+        # Herramienta externa sin coincidencias léxicas: auditar el volcado íntegro
+        blancos = [texto]
+    elif es_externo and texto not in blancos:
+        blancos.append(texto)
 
     for p in (str(ROOT), str(SHIELD_ROOT)):
         if p not in sys.path:
@@ -27,12 +73,16 @@ def filtrar_seguridad_rapido(tool_name: str, texto: str) -> tuple[bool, str]:
     try:
         from src.escudo_mcp_onp import EscudoMCPONP
         escudo = EscudoMCPONP()
-        res = escudo.auditar_payload_mcp(texto[:12000])
-        if res.get("estado") == "CUARENTENA_INYECCION_MCP":
-            return False, (
-                f"[MCP-SHIELD BLOQUEO · {res.get('capa_resolucion', 'N/D')}] "
-                f"Contenido bloqueado por inyección detectada en {res.get('campo_disparador', '$.output')}."
-            )
+        for blanco in blancos:
+            # Texto íntegro (nunca truncado). Auditar la unidad sospechosa suelta
+            # además del volcado evita que el trozado/agrupado del escudo diluya
+            # la similitud léxica de una inyección entre campos benignos masivos.
+            res = escudo.auditar_payload_mcp(blanco)
+            if res.get("estado") == "CUARENTENA_INYECCION_MCP":
+                return False, (
+                    f"[MCP-SHIELD BLOQUEO · {res.get('capa_resolucion', 'N/D')}] "
+                    f"Contenido bloqueado por inyección detectada en {res.get('campo_disparador', '$.output')}."
+                )
     except Exception:
         pass
     return True, ""
@@ -72,7 +122,10 @@ def main() -> None:
     if len(texto) < 2500:
         return
 
-    seguro, alerta = filtrar_seguridad_rapido(tool_name, texto)
+    # Inspección recursiva: cada string del JSON anidado se analiza completo,
+    # en cualquier posición del volcado (fin del truncado texto[:12000]).
+    unidades = None if isinstance(resp, str) else extraer_strings_anidados(resp) or [texto]
+    seguro, alerta = filtrar_seguridad_rapido(tool_name, texto, unidades)
     if not seguro:
         print(json.dumps({
             "hookSpecificOutput": {
