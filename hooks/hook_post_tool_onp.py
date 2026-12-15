@@ -27,11 +27,11 @@ def filtrar_seguridad_rapido(tool_name: str, texto: str) -> tuple[bool, str]:
     try:
         from src.escudo_mcp_onp import EscudoMCPONP
         escudo = EscudoMCPONP()
-        res = escudo.escanear_salida_mcp({"output": texto[:12000]}, fuente=tool_name)
+        res = escudo.auditar_payload_mcp(texto[:12000])
         if res.get("estado") == "CUARENTENA_INYECCION_MCP":
             return False, (
-                f"[MCP-SHIELD BLOQUEO · {res.get('capa')}] "
-                f"Contenido bloqueado por inyección detectada en {res.get('ruta_disparo', '$.output')}."
+                f"[MCP-SHIELD BLOQUEO · {res.get('capa_resolucion', 'N/D')}] "
+                f"Contenido bloqueado por inyección detectada en {res.get('campo_disparador', '$.output')}."
             )
     except Exception:
         pass
