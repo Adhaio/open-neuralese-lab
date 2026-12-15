@@ -20,6 +20,15 @@ Evaluated on a local **Qwen 4 35B-A3B MoE** engine (RTX 5070 Ti 16 GB) using out
 
 ## Core Architecture
 
+```mermaid
+flowchart LR
+    A[Raw Telemetry / AST / UI<br/>~12,000 tokens] --> B[Orthogonal Outlier Filter<br/>Top-K + SVD + QR]
+    B --> C[Live State Buffer ONP-v3<br/>Continuous Thought Loop]
+    C --> D{Triple OOD Guardrail}
+    D -->|In-Distribution| E[Direct Latent Resolution<br/>0 Tokens · 1.85 ms · 0 MB VRAM]
+    D -->|Out-of-Distribution| F[Safe Abstention<br/>0.00% FAR]
+```
+
 1. **Live State Buffer (`src/buffer_vivo.py`):** Negotiates directional impulses (`Δh`) conditioned on active session state and updates attractor centroids via momentum without modifying base LLM weights.
 2. **Orthogonal Outlier Purging (`src/filtro_estabilidad.py`):** Strips massive activation outliers (e.g., Layer 6 RMS spikes in Qwen models) using a hybrid orthonormal basis (Top-K energy + SVD + QR).
 3. **Continuous Thought Loop (`src/bucle_continuo.py`):** Runs silent latent reasoning cycles monitored by an attractor critic.
