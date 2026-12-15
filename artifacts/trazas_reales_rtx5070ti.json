@@ -1,0 +1,28 @@
+{
+  "gpu": "NVIDIA GeForce RTX 5070 Ti 16GB",
+  "num_lecturas_crudas": 40,
+  "num_ventanas_64d": 25,
+  "estados": {
+    "ABSTENCION_SEGURA": 25
+  },
+  "acciones": {
+    "FUERA_DE_CUENCA_OOD": 25
+  },
+  "latencia_p50_ms": 0.754,
+  "latencia_p95_ms": 1.348,
+  "confianza_media": 0.0,
+  "muestra_inicial_raw": {
+    "gpu_uso": 0.0,
+    "gpu_temp": 39.28,
+    "vram_usada_gb": 14.823,
+    "vram_total_gb": 15.921,
+    "power_w": 26.38
+  },
+  "muestra_final_raw": {
+    "gpu_uso": 0.0,
+    "gpu_temp": 38.99,
+    "vram_usada_gb": 14.823,
+    "vram_total_gb": 15.921,
+    "power_w": 18.7
+  }
+}
