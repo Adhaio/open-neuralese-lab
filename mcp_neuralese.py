@@ -6,7 +6,7 @@ def _tool_consultar_memoria_episodica(args: dict) -> dict:
     proy = ProyectorMemoriaEpisodicaONP.cargar(MEMORIA_EPISODICA_PATH)
     return proy.consultar(str(args.get("consulta", "")), top_k=int(args.get("top_k", 3)))
 
-import json, sys, urllib.request
+import json, os, sys, urllib.request
 from pathlib import Path
 import torch
 from src.adapters.codigo import AdaptadorCodigo
@@ -20,6 +20,47 @@ from src.sustrato_v3_mcp import (
 )
 
 BASE_URL = "http://127.0.0.1:8010"
+
+# ---- Hallazgo M1: validador de rutas seguras (anti path-traversal) ----
+
+ENV_BASE_DIR = "NEURALESE_BASE_DIR"
+
+def directorio_base_permitido() -> Path:
+    """Directorio base permitido para cualquier ruta recibida por MCP.
+
+    La variable de entorno NEURALESE_BASE_DIR tiene prioridad (se lee en cada
+    llamada para permitir el aislamiento en tests); si no está, el propio
+    directorio del módulo (raíz del laboratorio). Siempre resuelto con resolve().
+    """
+    configurado = os.environ.get(ENV_BASE_DIR, "").strip()
+    base = Path(configurado) if configurado else Path(__file__).parent
+    return base.resolve()
+
+def validar_ruta_segura(ruta: str | Path | None, base: Path | None = None) -> Path:
+    """Verifica (hallazgo M1) que `ruta` queda dentro del directorio base permitido.
+
+    Resuelve con Path.resolve() y comprueba la contención con relative_to()
+    (seguro a nivel de componentes: un directorio hermano con prefijo de nombre
+    similar, p.ej. tmp vs tmp_hermano, NO cuela). Lanza ValueError con la marca
+    RUTA_BLOQUEADA ante intentos de path traversal (`..` o rutas absolutas
+    externas), rutas no resolvibles o rutas vacías/None.
+    """
+    base_res = Path(base).resolve() if base is not None else directorio_base_permitido()
+    if ruta is None or not str(ruta).strip():
+        raise ValueError(f"[RUTA_BLOQUEADA] Ruta vacía o inválida (base permitida: {base_res}).")
+    cruda = Path(str(ruta))
+    candidato = cruda if cruda.is_absolute() else Path.cwd() / cruda
+    try:
+        resuelto = candidato.resolve()
+    except OSError as e:
+        raise ValueError(f"[RUTA_BLOQUEADA] La ruta '{ruta}' no se puede resolver: {e}") from e
+    try:
+        resuelto.relative_to(base_res)
+    except ValueError:
+        raise ValueError(
+            f"[RUTA_BLOQUEADA] La ruta '{ruta}' queda fuera del directorio base permitido ({base_res})."
+        ) from None
+    return resuelto
 
 def _post(ruta: str, datos: dict) -> dict:
     req = urllib.request.Request(f"{BASE_URL}{ruta}", data=json.dumps(datos).encode("utf-8"), headers={"Content-Type": "application/json"})
@@ -43,7 +84,9 @@ def _buscar_en_mapa_dormido(pregunta: str, top_k: int = 3, memoria_path: Path = 
 
 def _resolver_ruta_sustrato(modalidad: str, ruta_sustrato: str | None = None) -> Path:
     if ruta_sustrato:
-        return Path(ruta_sustrato)
+        # M1: la ruta explícita del cliente pasa por el validador; los defaults
+        # confusables (SUSTRATO_*_DEFAULT) ya son internos y no se validan.
+        return validar_ruta_segura(ruta_sustrato)
     return SUSTRATO_VIS_DEFAULT if modalidad.lower().startswith("vis") else SUSTRATO_TEL_DEFAULT
 
 def auditar_sustrato_salud(ruta: str | Path) -> dict:
@@ -156,15 +199,22 @@ def procesar_mensaje_mcp(msg: dict, memoria_path: Path = MEMORIA_PATH_DEFAULT) -
                 texto = json.dumps({"protocolo": "ONP-v3.0", "estado": "ERROR_SUSTRATO", "detalle": str(e)}, ensure_ascii=False)
         elif nombre == "neuralese_inspeccionar_cartucho":
             try:
-                meta = ONPBridge.inspeccionar_cartucho(args["ruta_cartucho"])
+                meta = ONPBridge.inspeccionar_cartucho(validar_ruta_segura(args["ruta_cartucho"]))
                 texto = json.dumps(meta, ensure_ascii=False)
+            except ValueError as e:
+                texto = str(e)
             except Exception as e:
                 texto = f"Error inspeccionando cartucho: {e}"
         elif nombre == "neuralese_consultar_memoria_episodica":
             texto = json.dumps(_tool_consultar_memoria_episodica(args), ensure_ascii=False)
         elif nombre == "neuralese_auditar_salud_sustratos":
             try:
-                rutas = args.get("rutas") or [str(SUSTRATO_TEL_DEFAULT), str(SUSTRATO_VIS_DEFAULT)]
+                rutas_dadas = args.get("rutas")
+                if rutas_dadas:
+                    # M1: validar cada ruta SUMINISTRADA; los defaults internos son confiables.
+                    rutas = [str(validar_ruta_segura(r)) for r in rutas_dadas]
+                else:
+                    rutas = [str(SUSTRATO_TEL_DEFAULT), str(SUSTRATO_VIS_DEFAULT)]
                 informes = [auditar_sustrato_salud(r) for r in rutas]
                 resumen = {i["ruta"]: i["estado"] for i in informes}
                 texto = json.dumps(
@@ -175,11 +225,17 @@ def procesar_mensaje_mcp(msg: dict, memoria_path: Path = MEMORIA_PATH_DEFAULT) -
                 texto = json.dumps({"protocolo": "ONP-v3.0", "estado": "ERROR_AUDITORIA", "detalle": str(e)}, ensure_ascii=False)
         elif nombre == "neuralese_indexar_repo":
             try:
-                out = _post("/api/indexar-repo", {"ruta": args["ruta"]})
-                texto = f"Indexadas {out['total_docs']} unidades en {out['tiempo_ms']} ms ({out['memoria_kb']} KB)."
-            except Exception:
-                sync = sincronizar_memoria_incremental(CodificadorZeroVRAM(), args["ruta"], memoria_path)
-                texto = f"[Modo Zero-VRAM · 0 MB GPU] Sincronizadas {len(sync['docs'])} unidades ({sync['stats']})."
+                # M1: validar ANTES de tocar red o disco; un ValueError aquí NUNCA
+                # debe caer en el fallback Zero-VRAM (escribiría memoria_path).
+                ruta_segura = validar_ruta_segura(args["ruta"])
+                try:
+                    out = _post("/api/indexar-repo", {"ruta": str(ruta_segura)})
+                    texto = f"Indexadas {out['total_docs']} unidades en {out['tiempo_ms']} ms ({out['memoria_kb']} KB)."
+                except Exception:
+                    sync = sincronizar_memoria_incremental(CodificadorZeroVRAM(), str(ruta_segura), memoria_path)
+                    texto = f"[Modo Zero-VRAM · 0 MB GPU] Sincronizadas {len(sync['docs'])} unidades ({sync['stats']})."
+            except ValueError as e:
+                texto = str(e)
         else:
             try:
                 out = _post("/api/comparar", {"pregunta": args["pregunta"], "top_k": args.get("top_k", 3), "sintetizar": False})

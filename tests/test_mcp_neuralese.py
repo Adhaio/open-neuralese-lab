@@ -1,8 +1,16 @@
 import json
 from pathlib import Path
 from unittest.mock import patch
+import pytest
 import torch
 import mcp_neuralese
+
+
+@pytest.fixture(autouse=True)
+def _base_aislada(tmp_path, monkeypatch):
+    """Aísla el directorio base permitido del validador de rutas (hallazgo M1)
+    al tmp_path del test, para que las rutas de prueba vivan dentro del base."""
+    monkeypatch.setenv("NEURALESE_BASE_DIR", str(tmp_path))
 
 
 def test_mcp_initialize_y_tools_list():
@@ -113,3 +121,74 @@ def test_mcp_buscar_codigo_modo_mapa_dormido(tmp_path: Path):
     texto = resp["result"]["content"][0]["text"]
     assert "[Modo Mapa Dormido" in texto
     assert "LayerProbe" in texto
+
+
+# ---- Hallazgo M1: el validador de rutas seguras bloquea path traversal en todos los handlers ----
+
+def test_mcp_bloquea_path_traversal_en_ruta_cartucho(tmp_path: Path):
+    externa = tmp_path.parent / (tmp_path.name + "_hermano") / "secreto.pt"
+
+    resp = mcp_neuralese.procesar_mensaje_mcp(
+        {
+            "jsonrpc": "2.0",
+            "id": 40,
+            "method": "tools/call",
+            "params": {"name": "neuralese_inspeccionar_cartucho", "arguments": {"ruta_cartucho": str(externa)}},
+        }
+    )
+    texto = resp["result"]["content"][0]["text"]
+    assert "RUTA_BLOQUEADA" in texto, f"Traversal en ruta_cartucho no bloqueado: {texto[:200]}"
+
+
+def test_mcp_bloquea_path_traversal_en_indexar_repo_sin_fallback_zero_vram(tmp_path: Path):
+    ruta_fuera = str(tmp_path / "repo" / ".." / ".." / "fuera_del_lab")
+
+    with patch("mcp_neuralese._post", side_effect=AssertionError("no debe llegar al servidor")) as mock_post:
+        resp = mcp_neuralese.procesar_mensaje_mcp(
+            {
+                "jsonrpc": "2.0",
+                "id": 41,
+                "method": "tools/call",
+                "params": {"name": "neuralese_indexar_repo", "arguments": {"ruta": ruta_fuera}},
+            },
+            memoria_path=tmp_path / "memoria_bloqueo.pt",
+        )
+        mock_post.assert_not_called()
+
+    texto = resp["result"]["content"][0]["text"]
+    assert "RUTA_BLOQUEADA" in texto, f"Traversal en ruta de indexado no bloqueado: {texto[:200]}"
+    assert "[Modo Zero-VRAM" not in texto, "Ruta bloqueada no debe activar el fallback Zero-VRAM"
+    assert not (tmp_path / "memoria_bloqueo.pt").exists()
+
+
+def test_mcp_bloquea_path_traversal_en_auditar_salud(tmp_path: Path):
+    resp = mcp_neuralese.procesar_mensaje_mcp(
+        {
+            "jsonrpc": "2.0",
+            "id": 42,
+            "method": "tools/call",
+            "params": {"name": "neuralese_auditar_salud_sustratos", "arguments": {"rutas": [str(tmp_path.parent / "fuera.pt")]}},
+        }
+    )
+    texto = resp["result"]["content"][0]["text"]
+    assert "RUTA_BLOQUEADA" in texto, f"Traversal en rutas de auditoría no bloqueado: {texto[:200]}"
+
+
+def test_mcp_bloquea_path_traversal_en_pensamiento_continuo(tmp_path: Path):
+    resp = mcp_neuralese.procesar_mensaje_mcp(
+        {
+            "jsonrpc": "2.0",
+            "id": 43,
+            "method": "tools/call",
+            "params": {
+                "name": "neuralese_ejecutar_pensamiento_continuo",
+                "arguments": {
+                    "datos_sensor": [1.0] * 8,
+                    "modalidad": "telemetria",
+                    "ruta_sustrato": str(tmp_path / ".." / ".." / "malo.pt"),
+                },
+            },
+        }
+    )
+    texto = resp["result"]["content"][0]["text"]
+    assert "RUTA_BLOQUEADA" in texto, f"Traversal en ruta_sustrato no bloqueado: {texto[:200]}"

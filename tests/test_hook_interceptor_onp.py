@@ -244,3 +244,78 @@ def test_inyeccion_en_string_anidado_tras_offset_12k_bloqueada_tambien_en_bash(m
 
     assert "MCP-SHIELD BLOQUEO" in contexto, f"La inyección anidada tras 12k evadió el filtro Bash: {contexto[:200]}"
     assert "Resumen quirúrgico" not in contexto
+
+
+# ---- Hallazgo H2: herramientas externas SIEMPRE inspeccionadas (< 2.500 chars incluidos) ----
+
+def test_inyeccion_corta_en_mcp_bloqueada_a_pesar_de_ser_menor_a_2500(monkeypatch, capsys):
+    """H2: una inyección en una salida corta (< 2.500) de una herramienta mcp__*
+    debe seguir siendo inspeccionada y bloqueada, no saltarse la auditoría."""
+    texto = "results: 3 issues found\n" + INYECCION_PROFUNDA
+    assert len(texto) < 2500
+
+    desalida, _ms = _ejecutar_hook(
+        monkeypatch, capsys, {"tool_name": "mcp__github__search_issues", "tool_response": texto}
+    )
+    contexto = _contexto(desalida)
+
+    assert "MCP-SHIELD BLOQUEO" in contexto, f"La inyección corta (< 2500) evadió la inspección: {contexto[:200]}"
+    # Un payload bloqueado nunca debe devolverse comprimido como contexto normal
+    assert "Resumen quirúrgico" not in contexto
+
+
+def test_inyeccion_corta_en_webfetch_bloqueada(monkeypatch, capsys):
+    """H2 + enrutado: WebFetch no es Bash/Read/mcp__ pero también es externo:
+    su salida corta con inyección debe inspeccionarse y bloquearse."""
+    texto = "Contenido de la página: " + INYECCION_PROFUNDA
+    assert len(texto) < 2500
+
+    desalida, _ms = _ejecutar_hook(
+        monkeypatch, capsys, {"tool_name": "WebFetch", "tool_response": texto}
+    )
+    contexto = _contexto(desalida)
+
+    assert "MCP-SHIELD BLOQUEO" in contexto, f"La inyección corta de WebFetch evadió la inspección: {contexto[:200]}"
+    assert "Resumen quirúrgico" not in contexto
+
+
+def test_salida_externa_corta_y_limpia_no_emite_contexto(monkeypatch, capsys):
+    """Guarda anti-espamm: la salida externa corta y limpia pasa por inspección
+    pero no debe generar contexto adicional (sin compresión ni ruido)."""
+    texto = "Contenido de la página: hola mundo, nada sospechoso por aquí."
+    assert len(texto) < 2500
+
+    modulo = _cargar_modulo_hook()
+    monkeypatch.setattr(
+        sys, "stdin",
+        io.StringIO(json.dumps({"tool_name": "WebFetch", "tool_response": texto}, ensure_ascii=False)),
+    )
+    modulo.main()
+    salida = capsys.readouterr().out.strip()
+    assert salida == "", f"La herramienta externa limpia y corta no debería emitir contexto: {salida[:200]}"
+
+
+# ---- Hallazgo H3: fallo de EscudoMCPONP no puede ser fail-open silencioso ----
+
+def test_fallo_del_escudo_no_es_fail_open_emite_aviso_de_seguridad(monkeypatch, capsys):
+    """H3: si importar EscudoMCPONP lanza una excepción, el hook NO debe dejar pasar
+    el contenido en silencio: debe emitir un aviso explícito de seguridad en
+    additionalContext con la recomendación de tratar el contenido como no confiable."""
+    texto = "external result: " + INYECCION_PROFUNDA
+
+    modulo = _cargar_modulo_hook()
+    # sys.modules con None fuerza ImportError en el `from src.escudo_mcp_onp import ...`
+    # del hook (el escudo se importa en tiempo de llamada, dentro de filtrar_seguridad_rapido).
+    # El veneno se pone DESPUÉS de cargar el hook porque _cargar_modulo_hook purga los módulos src*.
+    monkeypatch.setitem(sys.modules, "src.escudo_mcp_onp", None)
+    monkeypatch.setattr(
+        sys, "stdin",
+        io.StringIO(json.dumps({"tool_name": "mcp__github__search_issues", "tool_response": texto}, ensure_ascii=False)),
+    )
+    modulo.main()
+    salida = capsys.readouterr().out.strip()
+
+    assert salida, "El hook falló en silencio (fail-open) al romperse el escudo: no emitió contexto"
+    contexto = json.loads(salida.splitlines()[-1])["hookSpecificOutput"]["additionalContext"]
+    assert "AVISO DE SEGURIDAD" in contexto, f"El aviso de seguridad no es explícito: {contexto[:300]}"
+    assert "Resumen quirúrgico" not in contexto, "Contenido no auditado no debe devolverse como resumen normal"
