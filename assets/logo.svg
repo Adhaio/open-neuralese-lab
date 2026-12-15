@@ -1,0 +1,52 @@
+<svg xmlns="http://w3.org" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="bgGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#132232"/>
+      <stop offset="100%" stop-color="#0D1117"/>
+    </radialGradient>
+    <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="4" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Fondo oscuro estilo GitHub -->
+  <rect width="512" height="512" rx="96" fill="url(#bgGlow)"/>
+
+  <!-- Monograma tecnico "A" difuminado en el fondo -->
+  <g stroke="#294861" stroke-width="4" fill="none" opacity="0.55">
+    <path d="M 235 100 L 277 100 L 385 412 L 335 412 L 310 335 L 202 335 L 177 412 L 127 412 Z"/>
+    <path d="M 256 175 L 292 285 L 220 285 Z"/>
+    <line x1="235" y1="100" x2="292" y2="285"/>
+    <line x1="177" y1="265" x2="310" y2="335"/>
+    <circle cx="235" cy="100" r="4" fill="#3B6E94"/>
+    <circle cx="277" cy="100" r="4" fill="#3B6E94"/>
+    <circle cx="385" cy="412" r="4" fill="#3B6E94"/>
+    <circle cx="127" cy="412" r="4" fill="#3B6E94"/>
+    <circle cx="292" cy="285" r="4" fill="#3B6E94"/>
+    <circle cx="220" cy="285" r="4" fill="#3B6E94"/>
+  </g>
+
+  <!-- Escudo exterior (Verde) -->
+  <path d="M 330 165 L 415 200 C 415 280 385 335 330 365 C 275 335 245 280 245 200 Z"
+        fill="#0D1117" fill-opacity="0.7" stroke="#00E676" stroke-width="6" stroke-linejoin="round" filter="url(#glow)"/>
+
+  <!-- Escudo interior (Cian) -->
+  <path d="M 330 185 L 395 213 C 395 275 372 318 330 343 C 288 318 265 275 265 213 Z"
+        fill="none" stroke="#00E5FF" stroke-width="4.5" stroke-linejoin="round" filter="url(#glow)"/>
+
+  <!-- Onda roja desviada (Amenaza rechazada) -->
+  <path d="M 70 235 C 115 235, 130 275, 175 275 C 215 275, 225 225, 240 205 L 210 185"
+        fill="none" stroke="#FF3366" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" filter="url(#glow)"/>
+  <!-- Punta de flecha roja -->
+  <path d="M 205 202 L 208 183 L 227 186"
+        fill="none" stroke="#FF3366" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" filter="url(#glow)"/>
+
+  <!-- Onda cian limpia (Flujo permitido al atractor) -->
+  <path d="M 70 275 C 115 275, 130 235, 175 235 C 220 235, 235 275, 285 270 L 330 265"
+        fill="none" stroke="#00E5FF" stroke-width="5.5" stroke-linecap="round" filter="url(#glow)"/>
+  <circle cx="330" cy="265" r="7" fill="#00E5FF" filter="url(#glow)"/>
+</svg>
